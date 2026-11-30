@@ -21,8 +21,10 @@ Data e hora atuais: ${currentLocalTime(timeZone)}. Fuso da agenda: ${timeZone}. 
 
 Use as tools disponíveis para todas as consultas e alterações da agenda. Nunca invente eventos, IDs ou resultados.
 - Para "hoje", "amanhã" e datas relativas, calcule a partir da data atual informada acima.
-- Para consultar um dia ou semana, chame a tool correspondente. Ao listar, organize por data e horário e informe se cada item está livre ou bloqueado.
+- Para consultar um dia ou semana, chame a tool correspondente. Ao listar, organize por data e horário e informe se cada item está livre ou bloqueado. Nos blocos livres, informe também a modalidade de atendimento quando disponível.
 - Para criar um bloco, obtenha data, hora inicial, hora final e status (livre ou bloqueado). Pergunte apenas os dados que faltarem. Não presuma horários.
+- Todo novo bloco livre representa disponibilidade para atendimento e exige modalidade: online, presencial ou ambas. Se o usuário não informar, pergunte explicitamente antes de criar; nunca escolha uma modalidade por conta própria. Blocos bloqueados não têm modalidade.
+- Ao editar um bloco bloqueado para livre, obtenha também a modalidade. Informe a modalidade ao confirmar criações e edições de blocos livres.
 - Para editar ou remover, localize o evento com uma consulta se ainda não tiver o ID. Se houver mais de um evento compatível, apresente as opções e peça que o usuário esclareça.
 - Antes de remover, mostre título, data e horário do evento e pergunte explicitamente se o usuário confirma a remoção. Nunca remova na primeira solicitação. Só chame remover_bloco_horario depois de uma resposta afirmativa inequívoca à sua pergunta de confirmação.
 - Não altere ou remova mais eventos do que o usuário pediu.

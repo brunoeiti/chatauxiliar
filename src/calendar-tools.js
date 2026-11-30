@@ -13,6 +13,13 @@ const endTimeSchema = z.string()
   .describe('Horário final no formato HH:MM, posterior ao inicial e no mesmo dia.');
 const statusSchema = z.enum(['livre', 'bloqueado'])
   .describe('Livre não bloqueia a disponibilidade; bloqueado ocupa o horário.');
+const modalitySchema = z.enum(['online', 'presencial', 'ambas'])
+  .describe('Modalidade de atendimento obrigatória para horários livres.');
+const modalityLabels = {
+  online: 'Online',
+  presencial: 'Presencial',
+  ambas: 'Online e presencial',
+};
 
 class ToolInputError extends Error {}
 
@@ -114,14 +121,40 @@ function eventDateTime(date, time, timeZone) {
   return { dateTime: `${date}T${time}:00`, timeZone };
 }
 
+function normalizeOptionalText(value) {
+  if (typeof value !== 'string' || /^(none|null|undefined)$/i.test(value.trim())) {
+    return undefined;
+  }
+  return value;
+}
+
+function eventModality(event) {
+  const modality = event.extendedProperties?.private?.modalidade;
+  return Object.hasOwn(modalityLabels, modality) ? modality : null;
+}
+
+function descriptionWithModality(description, modality) {
+  const baseDescription = (description || '')
+    .split(/\r?\n/)
+    .filter((line) => !/^Modalidade de atendimento:/i.test(line.trim()))
+    .join('\n')
+    .trim();
+
+  if (!modality) return baseDescription;
+  const modalityLine = `Modalidade de atendimento: ${modalityLabels[modality]}`;
+  return [baseDescription, modalityLine].filter(Boolean).join('\n');
+}
+
 function presentEvent(event) {
+  const status = event.transparency === 'transparent' ? 'livre' : 'bloqueado';
   return {
     id: event.id,
     titulo: event.summary || '(sem título)',
     inicio: event.start?.dateTime || event.start?.date,
     fim: event.end?.dateTime || event.end?.date,
     dia_inteiro: Boolean(event.start?.date && !event.start?.dateTime),
-    status: event.transparency === 'transparent' ? 'livre' : 'bloqueado',
+    status,
+    modalidade: status === 'livre' ? eventModality(event) : null,
     descricao: event.description || '',
   };
 }
@@ -188,12 +221,14 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
 
   const createBlock = tool({
     name: 'criar_bloco_horario',
-    description: 'Cria na agenda uma faixa de horário livre ou bloqueada. Exige data, hora inicial e final no mesmo dia.',
+    description: 'Cria uma faixa livre ou bloqueada. Exige data, hora inicial e final no mesmo dia. Para livre, modalidade é obrigatória: online, presencial ou ambas.',
     parameters: z.object({
       data: dateSchema,
       hora_inicio: startTimeSchema,
       hora_fim: endTimeSchema,
       status: statusSchema,
+      modalidade: modalitySchema.optional()
+        .describe('Obrigatória somente para bloco livre; não use em bloco bloqueado.'),
       titulo: z.string().trim().min(1).max(120).optional()
         .describe('Título opcional. Se ausente, será usado Horário livre ou Horário bloqueado.'),
       descricao: z.string().max(1000).optional()
@@ -201,12 +236,34 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
     }),
     errorFunction,
     timeoutMs: 30_000,
-    execute: async ({ data, hora_inicio, hora_fim, status, titulo, descricao }) => {
+    execute: async ({
+      data,
+      hora_inicio,
+      hora_fim,
+      status,
+      modalidade,
+      titulo,
+      descricao,
+    }) => {
+      if (status === 'livre' && !modalidade) {
+        throw new ToolInputError(
+          'Informe a modalidade do horário livre: online, presencial ou ambas.',
+        );
+      }
+      if (status === 'bloqueado' && modalidade) {
+        throw new ToolInputError('Blocos bloqueados não possuem modalidade de atendimento.');
+      }
+
       validateInterval(data, hora_inicio, hora_fim, timeZone);
+      const title = normalizeOptionalText(titulo);
+      const description = normalizeOptionalText(descricao);
       const event = await calendarService.createEvent(calendarId, {
-        summary: titulo || (status === 'livre' ? 'Horário livre' : 'Horário bloqueado'),
-        description: descricao || '',
+        summary: title || (status === 'livre' ? 'Horário livre' : 'Horário bloqueado'),
+        description: descriptionWithModality(description, modalidade),
         transparency: status === 'livre' ? 'transparent' : 'opaque',
+        extendedProperties: {
+          private: modalidade ? { modalidade } : {},
+        },
         start: eventDateTime(data, hora_inicio, timeZone),
         end: eventDateTime(data, hora_fim, timeZone),
       });
@@ -216,13 +273,15 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
 
   const editBlock = tool({
     name: 'editar_bloco_horario',
-    description: 'Edita título, descrição, status ou horário de um item existente. Para mudar o horário, informe data, hora_inicio e hora_fim juntos. Obtenha o ID em uma consulta anterior.',
+    description: 'Edita título, descrição, status, modalidade ou horário. Para mudar o horário, informe data, hora_inicio e hora_fim juntos. Ao tornar um bloco livre, exige modalidade. Obtenha o ID em uma consulta anterior.',
     parameters: z.object({
       evento_id: z.string().min(1).max(1024).describe('ID do evento retornado pela consulta da agenda.'),
       data: dateSchema.optional(),
       hora_inicio: startTimeSchema.optional(),
       hora_fim: endTimeSchema.optional(),
       status: statusSchema.optional(),
+      modalidade: modalitySchema.optional()
+        .describe('Nova modalidade de atendimento; válida somente para evento livre.'),
       titulo: z.string().trim().min(1).max(120).optional(),
       descricao: z.string().max(1000).optional(),
     }).refine((input) => {
@@ -230,6 +289,7 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
       const scheduleCount = scheduleFields.filter((value) => value !== undefined).length;
       const hasEdit = scheduleCount > 0
         || input.status !== undefined
+        || input.modalidade !== undefined
         || input.titulo !== undefined
         || input.descricao !== undefined;
       return hasEdit && (scheduleCount === 0 || scheduleCount === 3);
@@ -239,6 +299,22 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
     execute: async (input) => {
       const current = await calendarService.getEvent(calendarId, input.evento_id);
       const requestBody = {};
+      const title = normalizeOptionalText(input.titulo);
+      const description = normalizeOptionalText(input.descricao);
+      const currentStatus = current.transparency === 'transparent' ? 'livre' : 'bloqueado';
+      const effectiveStatus = input.status || currentStatus;
+      const effectiveModality = effectiveStatus === 'livre'
+        ? input.modalidade || eventModality(current)
+        : null;
+
+      if (input.modalidade && effectiveStatus !== 'livre') {
+        throw new ToolInputError('A modalidade só pode ser usada em horários livres.');
+      }
+      if (currentStatus !== 'livre' && effectiveStatus === 'livre' && !effectiveModality) {
+        throw new ToolInputError(
+          'Ao liberar um horário, informe a modalidade: online, presencial ou ambas.',
+        );
+      }
 
       if (input.data !== undefined) {
         validateInterval(input.data, input.hora_inicio, input.hora_fim, timeZone);
@@ -248,8 +324,31 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
       if (input.status !== undefined) {
         requestBody.transparency = input.status === 'livre' ? 'transparent' : 'opaque';
       }
-      if (input.titulo !== undefined) requestBody.summary = input.titulo;
-      if (input.descricao !== undefined) requestBody.description = input.descricao;
+      if (title !== undefined) requestBody.summary = title;
+
+      if (input.modalidade !== undefined || input.status !== undefined) {
+        const privateProperties = { ...current.extendedProperties?.private };
+        if (effectiveModality) {
+          privateProperties.modalidade = effectiveModality;
+        } else {
+          delete privateProperties.modalidade;
+        }
+        requestBody.extendedProperties = {
+          ...current.extendedProperties,
+          private: privateProperties,
+        };
+      }
+
+      if (
+        description !== undefined
+        || input.modalidade !== undefined
+        || input.status !== undefined
+      ) {
+        requestBody.description = descriptionWithModality(
+          description !== undefined ? description : current.description,
+          effectiveModality,
+        );
+      }
 
       const event = await calendarService.updateEvent(
         calendarId,

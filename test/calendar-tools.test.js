@@ -72,11 +72,15 @@ test('cria horários livres e bloqueados com a transparência correta', async ()
     hora_inicio: '09:00',
     hora_fim: '10:30',
     status: 'livre',
+    modalidade: 'online',
     titulo: 'Disponível para reunião',
   });
   assert.equal(free.sucesso, true);
   assert.equal(free.evento.status, 'livre');
   assert.equal(events[0].transparency, 'transparent');
+  assert.equal(free.evento.modalidade, 'online');
+  assert.equal(events[0].extendedProperties.private.modalidade, 'online');
+  assert.match(events[0].description, /Modalidade de atendimento: Online/);
   assert.deepEqual(events[0].start, {
     dateTime: '2026-12-01T09:00:00',
     timeZone: 'America/Sao_Paulo',
@@ -99,6 +103,7 @@ test('edita horário, título e status de um evento existente', async () => {
     hora_inicio: '09:00',
     hora_fim: '10:00',
     status: 'livre',
+    modalidade: 'online',
   });
 
   const result = await invoke('editar_bloco_horario', {
@@ -114,6 +119,8 @@ test('edita horário, título e status de um evento existente', async () => {
   assert.equal(result.evento_anterior.status, 'livre');
   assert.equal(events[0].summary, 'Reunião reservada');
   assert.equal(events[0].transparency, 'opaque');
+  assert.equal(events[0].extendedProperties.private.modalidade, undefined);
+  assert.doesNotMatch(events[0].description, /Modalidade de atendimento/);
   assert.equal(events[0].start.dateTime, '2026-12-02T11:00:00');
   assert.equal(events[0].end.dateTime, '2026-12-02T12:00:00');
 });
@@ -137,6 +144,101 @@ test('remove somente o evento identificado após parâmetro de confirmação', a
   assert.equal(events.length, 0);
 });
 
+test('ignora placeholders de campos opcionais enviados pelo modelo', async () => {
+  const { events, invoke } = setup();
+  const result = await invoke('criar_bloco_horario', {
+    data: '2026-12-01',
+    hora_inicio: '09:00',
+    hora_fim: '10:00',
+    status: 'livre',
+    modalidade: 'online',
+    titulo: 'None',
+    descricao: 'None',
+  });
+
+  assert.equal(result.sucesso, true);
+  assert.equal(events[0].summary, 'Horário livre');
+  assert.equal(events[0].description, 'Modalidade de atendimento: Online');
+});
+
+test('exige modalidade para liberar horário e não a aceita em bloqueio', async () => {
+  const { calls, invoke } = setup();
+
+  const withoutModality = await invoke('criar_bloco_horario', {
+    data: '2026-12-01',
+    hora_inicio: '09:00',
+    hora_fim: '10:00',
+    status: 'livre',
+  });
+  assert.equal(withoutModality.sucesso, false);
+  assert.match(withoutModality.erro, /modalidade/);
+  assert.equal(calls.length, 0);
+
+  const blockedWithModality = await invoke('criar_bloco_horario', {
+    data: '2026-12-01',
+    hora_inicio: '09:00',
+    hora_fim: '10:00',
+    status: 'bloqueado',
+    modalidade: 'online',
+  });
+  assert.equal(blockedWithModality.sucesso, false);
+  assert.match(blockedWithModality.erro, /não possuem modalidade/);
+  assert.equal(calls.length, 0);
+});
+
+test('permite editar a modalidade e preserva a descrição do evento', async () => {
+  const { events, invoke } = setup();
+  await invoke('criar_bloco_horario', {
+    data: '2026-12-01',
+    hora_inicio: '09:00',
+    hora_fim: '10:00',
+    status: 'livre',
+    modalidade: 'online',
+    descricao: 'Atendimento de acompanhamento.',
+  });
+
+  const result = await invoke('editar_bloco_horario', {
+    evento_id: 'evento-1',
+    modalidade: 'ambas',
+  });
+
+  assert.equal(result.sucesso, true);
+  assert.equal(result.evento.modalidade, 'ambas');
+  assert.equal(events[0].extendedProperties.private.modalidade, 'ambas');
+  assert.equal(
+    events[0].description,
+    'Atendimento de acompanhamento.\nModalidade de atendimento: Online e presencial',
+  );
+});
+
+test('exige modalidade ao transformar um bloco bloqueado em livre', async () => {
+  const { events, invoke } = setup();
+  await invoke('criar_bloco_horario', {
+    data: '2026-12-01',
+    hora_inicio: '09:00',
+    hora_fim: '10:00',
+    status: 'bloqueado',
+  });
+
+  const invalid = await invoke('editar_bloco_horario', {
+    evento_id: 'evento-1',
+    status: 'livre',
+  });
+  assert.equal(invalid.sucesso, false);
+  assert.match(invalid.erro, /informe a modalidade/i);
+  assert.equal(events[0].transparency, 'opaque');
+
+  const valid = await invoke('editar_bloco_horario', {
+    evento_id: 'evento-1',
+    status: 'livre',
+    modalidade: 'presencial',
+  });
+  assert.equal(valid.sucesso, true);
+  assert.equal(valid.evento.modalidade, 'presencial');
+  assert.equal(events[0].transparency, 'transparent');
+  assert.match(events[0].description, /Presencial/);
+});
+
 test('rejeita intervalo inválido sem chamar a API da agenda', async () => {
   const { calls, invoke } = setup();
   const result = await invoke('criar_bloco_horario', {
@@ -144,6 +246,7 @@ test('rejeita intervalo inválido sem chamar a API da agenda', async () => {
     hora_inicio: '10:00',
     hora_fim: '10:00',
     status: 'livre',
+    modalidade: 'online',
   });
 
   assert.equal(result.sucesso, false);

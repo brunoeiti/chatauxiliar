@@ -67,8 +67,8 @@ Cinco tools ficam disponíveis:
 
 - `consultar_agenda_dia`: lista os eventos de uma data.
 - `consultar_agenda_semana`: lista a semana de segunda a domingo.
-- `criar_bloco_horario`: cria uma faixa livre (`transparent`) ou bloqueada (`opaque`).
-- `editar_bloco_horario`: altera horário, título, descrição ou disponibilidade.
+- `criar_bloco_horario`: cria uma faixa livre (`transparent`) ou bloqueada (`opaque`). Todo bloco livre exige atendimento `online`, `presencial` ou `ambas`.
+- `editar_bloco_horario`: altera horário, título, descrição, disponibilidade ou modalidade.
 - `remover_bloco_horario`: remove um evento após confirmação explícita na conversa.
 
 Exemplos de comandos:
@@ -77,10 +77,12 @@ Exemplos de comandos:
 O que tenho na agenda hoje?
 Mostre minha agenda desta semana.
 Bloqueie amanhã das 14h às 15h para concentração.
-Marque sexta-feira das 10h às 11h como livre.
-Altere o bloco das 14h para as 16h.
+Marque sexta-feira das 10h às 11h como livre para atendimento online.
+Altere o bloco das 14h para as 16h e disponibilize atendimento presencial e online.
 Remova o horário bloqueado de amanhã à tarde.
 ```
+
+A modalidade dos blocos livres aparece na descrição do evento e fica em `extendedProperties.private.modalidade`, permitindo sua leitura estruturada nas próximas consultas. Ao bloquear um horário anteriormente livre, essa informação é removida.
 
 As tools não aceitam `calendarId` como entrada: o servidor fixa a agenda do usuário autenticado, impedindo que uma conversa selecione a agenda de outro usuário. O histórico e as mensagens ficam no SQLite e **Nova conversa** apaga ambos. O modelo gratuito pode ter limites temporários de uso; nesse caso, o chat informa quando for necessário aguardar.
 
