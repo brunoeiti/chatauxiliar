@@ -1,0 +1,30 @@
+{
+  "name": "chatauxiliar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cadastro de usuários com agenda Google compartilhada e perfil editável",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@openai/agents": "^0.22.0",
+    "bcryptjs": "^3.0.2",
+    "cookie-session": "^2.1.1",
+    "dotenv": "^17.2.3",
+    "ejs": "^3.1.10",
+    "express": "^5.1.0",
+    "googleapis": "^160.0.0",
+    "helmet": "^8.1.0",
+    "openai": "^7.65.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "supertest": "^7.1.4"
+  }
+}

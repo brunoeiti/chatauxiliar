@@ -1,0 +1,73 @@
+<%- include('partials/header', { title: 'Chat da agenda' }) %>
+
+<section class="chat-shell" id="chat-app" data-csrf="<%= csrfToken %>">
+  <div class="chat-page-heading">
+    <div>
+      <span class="eyebrow">Assistente pessoal</span>
+      <h1>Chat da agenda</h1>
+      <p>Consulte e gerencie seus horários usando linguagem natural.</p>
+    </div>
+    <form action="/chat/limpar" method="post" id="clear-chat-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button class="button button-ghost button-small" type="submit">Nova conversa</button>
+    </form>
+  </div>
+
+  <% if (!chatEnabled) { %>
+    <div class="alert alert-warning" role="alert">
+      O chat está temporariamente indisponível porque a integração com o OpenRouter não foi configurada.
+    </div>
+  <% } %>
+
+  <div class="chat-card">
+    <div class="chat-agent-bar">
+      <div class="agent-identity">
+        <span class="agent-avatar" aria-hidden="true">✦</span>
+        <div>
+          <strong>Assistente de agenda</strong>
+          <span><span class="online-dot"></span> Conectado à sua agenda Google</span>
+        </div>
+      </div>
+      <span class="model-badge" title="Modelo executado pelo OpenRouter">OpenRouter</span>
+    </div>
+
+    <div class="chat-messages" id="chat-messages" aria-live="polite" aria-label="Conversa com o assistente">
+      <% if (!messages.length) { %>
+        <div class="chat-welcome" id="chat-welcome">
+          <span class="welcome-icon" aria-hidden="true">✦</span>
+          <h2>Como posso ajudar com sua agenda?</h2>
+          <p>Você pode consultar, criar, editar ou remover horários. Para remover um item, pedirei sua confirmação.</p>
+          <div class="chat-suggestions">
+            <button type="button" data-message="O que tenho na agenda hoje?">O que tenho na agenda hoje?</button>
+            <button type="button" data-message="Mostre minha agenda desta semana">Ver minha semana</button>
+            <button type="button" data-message="Bloqueie amanhã das 14h às 15h para concentração">Bloquear um horário</button>
+            <button type="button" data-message="Marque amanhã das 10h às 11h como livre">Indicar horário livre</button>
+          </div>
+        </div>
+      <% } %>
+
+      <% messages.forEach((message) => { %>
+        <div class="chat-message chat-message-<%= message.role %>">
+          <% if (message.role === 'assistant') { %>
+            <span class="message-avatar" aria-hidden="true">✦</span>
+          <% } %>
+          <div class="message-bubble"><%= message.content %></div>
+        </div>
+      <% }) %>
+    </div>
+
+    <div class="chat-composer">
+      <form id="chat-form">
+        <label class="sr-only" for="chat-input">Mensagem para o assistente</label>
+        <textarea id="chat-input" name="message" rows="1" maxlength="4000" placeholder="Ex.: bloqueie sexta-feira das 9h às 10h..." required <%= chatEnabled ? '' : 'disabled' %>></textarea>
+        <button class="chat-send" id="chat-send" type="submit" aria-label="Enviar mensagem" <%= chatEnabled ? '' : 'disabled' %>>
+          <span aria-hidden="true">↑</span>
+        </button>
+      </form>
+      <p>Enter para enviar · Shift + Enter para nova linha. Confira os horários antes de confirmar alterações.</p>
+    </div>
+  </div>
+</section>
+
+<script src="/chat.js" defer></script>
+<%- include('partials/footer') %>

@@ -1,0 +1,103 @@
+<%- include('partials/header', { title: 'Minha conta' }) %>
+
+<section class="page-heading">
+  <div>
+    <span class="eyebrow">Minha conta</span>
+    <h1>Olá, <%= user.name.split(' ')[0] %>!</h1>
+    <p>Gerencie seus dados pessoais e o acesso à sua agenda.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button button-primary" href="/chat">Conversar com o assistente</a>
+    <a class="button button-secondary" href="/agenda" target="_blank" rel="noopener noreferrer">Abrir Google Agenda <span aria-hidden="true">↗</span></a>
+  </div>
+</section>
+
+<div class="profile-grid">
+  <div class="profile-main">
+    <section class="card">
+      <div class="card-heading section-heading">
+        <div>
+          <h2>Dados pessoais</h2>
+          <p>Atualize suas informações de contato.</p>
+        </div>
+      </div>
+
+      <%- include('partials/errors', { errors: profileErrors }) %>
+
+      <form action="/perfil" method="post" class="form-stack">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <div class="field">
+          <label for="name">Nome completo</label>
+          <input id="name" name="name" type="text" value="<%= values.name %>" autocomplete="name" minlength="2" maxlength="100" required>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label for="email">E-mail</label>
+            <input id="email" name="email" type="email" value="<%= values.email %>" autocomplete="email" maxlength="254" required aria-describedby="email-hint">
+            <small id="email-hint">Ao alterar, o acesso de editor será transferido para o novo e-mail.</small>
+          </div>
+          <div class="field">
+            <label for="phone">Telefone</label>
+            <input id="phone" name="phone" type="tel" value="<%= values.phone %>" autocomplete="tel" maxlength="24" required>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="button button-primary" type="submit">Salvar alterações</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-heading">
+        <h2>Alterar senha</h2>
+        <p>Confirme sua senha atual para definir uma nova.</p>
+      </div>
+
+      <%- include('partials/errors', { errors: passwordErrors }) %>
+
+      <form action="/perfil/senha" method="post" class="form-stack">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <div class="field">
+          <label for="currentPassword">Senha atual</label>
+          <input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" required>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label for="newPassword">Nova senha</label>
+            <input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
+          </div>
+          <div class="field">
+            <label for="newPasswordConfirmation">Confirmar nova senha</label>
+            <input id="newPasswordConfirmation" name="newPasswordConfirmation" type="password" autocomplete="new-password" minlength="8" required>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button class="button button-secondary" type="submit">Atualizar senha</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <aside class="profile-aside">
+    <section class="card calendar-card">
+      <div class="calendar-icon" aria-hidden="true">
+        <span>GOOGLE</span>
+        <strong>31</strong>
+      </div>
+      <span class="status-badge"><span></span> Agenda conectada</span>
+      <h2>Sua agenda pessoal</h2>
+      <p>Ela foi criada no Google Calendar e compartilhada com seu e-mail com permissão de editor.</p>
+      <dl class="calendar-details">
+        <dt>Compartilhada com</dt>
+        <dd><%= user.email %></dd>
+        <dt>Permissão</dt>
+        <dd>Editor</dd>
+        <dt>ID da agenda</dt>
+        <dd><code><%= user.google_calendar_id %></code></dd>
+      </dl>
+      <a class="button button-primary button-full" href="<%= calendarUrl %>" target="_blank" rel="noopener noreferrer">Ver no Google Agenda <span aria-hidden="true">↗</span></a>
+    </section>
+  </aside>
+</div>
+
+<%- include('partials/footer') %>

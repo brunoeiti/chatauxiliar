@@ -1,0 +1,40 @@
+<%- include('partials/header', { title: 'Entrar' }) %>
+
+<section class="auth-layout">
+  <div class="auth-intro">
+    <span class="eyebrow">Bem-vindo de volta</span>
+    <h1>Sua agenda continua a poucos cliques.</h1>
+    <p>Acesse sua conta para consultar seus dados e abrir sua agenda compartilhada no Google.</p>
+    <ul class="feature-list">
+      <li><span aria-hidden="true">✓</span> Agenda pessoal no Google Calendar</li>
+      <li><span aria-hidden="true">✓</span> Dados da conta sempre editáveis</li>
+      <li><span aria-hidden="true">✓</span> Acesso protegido por senha</li>
+    </ul>
+  </div>
+
+  <div class="card auth-card">
+    <div class="card-heading">
+      <h2>Entrar</h2>
+      <p>Use o e-mail e a senha do seu cadastro.</p>
+    </div>
+
+    <%- include('partials/errors', { errors }) %>
+
+    <form action="/login" method="post" class="form-stack">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <div class="field">
+        <label for="email">E-mail</label>
+        <input id="email" name="email" type="email" value="<%= email %>" autocomplete="email" placeholder="voce@exemplo.com" maxlength="254" required autofocus>
+      </div>
+      <div class="field">
+        <label for="password">Senha</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <button class="button button-primary button-full" type="submit">Entrar na minha conta</button>
+    </form>
+
+    <p class="card-footer-text">Ainda não tem uma conta? <a href="/cadastro">Cadastre-se gratuitamente</a>.</p>
+  </div>
+</section>
+
+<%- include('partials/footer') %>

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Gerencie sua conta e sua agenda Google no ChatAuxiliar.">
+  <title><%= typeof title !== 'undefined' ? `${title} · ChatAuxiliar` : 'ChatAuxiliar' %></title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <nav class="container nav" aria-label="Navegação principal">
+      <a class="brand" href="/" aria-label="ChatAuxiliar, início">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span>Chat<span>Auxiliar</span></span>
+      </a>
+      <div class="nav-links">
+        <% if (currentUser) { %>
+          <a href="/perfil">Minha conta</a>
+          <a href="/chat">Chat da agenda</a>
+          <a href="/agenda" target="_blank" rel="noopener noreferrer">Abrir agenda <span aria-hidden="true">↗</span></a>
+          <form action="/logout" method="post">
+            <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+            <button class="button button-ghost button-small" type="submit">Sair</button>
+          </form>
+        <% } else { %>
+          <a href="/login">Entrar</a>
+          <a class="button button-primary button-small" href="/cadastro">Criar conta</a>
+        <% } %>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container main-content">
+    <% if (flash) { %>
+      <div class="alert alert-<%= flash.type %>" role="status">
+        <%= flash.message %>
+      </div>
+    <% } %>

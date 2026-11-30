@@ -1,0 +1,10 @@
+<%- include('partials/header', { title }) %>
+
+<section class="card error-card">
+  <span class="error-code" aria-hidden="true">!</span>
+  <h1><%= title %></h1>
+  <p><%= message %></p>
+  <a class="button button-primary" href="/">Voltar ao início</a>
+</section>
+
+<%- include('partials/footer') %>

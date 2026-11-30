@@ -1,0 +1,56 @@
+<%- include('partials/header', { title: 'Criar conta' }) %>
+
+<section class="auth-layout">
+  <div class="auth-intro">
+    <span class="eyebrow">Comece agora</span>
+    <h1>Uma conta. Uma agenda pronta para você.</h1>
+    <p>Ao concluir o cadastro, criaremos uma agenda no Google Calendar e daremos permissão de editor ao e-mail informado.</p>
+    <div class="info-note">
+      <span class="info-icon" aria-hidden="true">i</span>
+      <p>Use um e-mail com acesso ao Google Agenda. O convite de compartilhamento será enviado pelo Google.</p>
+    </div>
+  </div>
+
+  <div class="card auth-card auth-card-wide">
+    <div class="card-heading">
+      <h2>Criar sua conta</h2>
+      <p>Preencha os dados abaixo. Todos os campos são obrigatórios.</p>
+    </div>
+
+    <%- include('partials/errors', { errors }) %>
+
+    <form action="/cadastro" method="post" class="form-stack">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <div class="field">
+        <label for="name">Nome completo</label>
+        <input id="name" name="name" type="text" value="<%= values.name || '' %>" autocomplete="name" placeholder="Seu nome" minlength="2" maxlength="100" required autofocus>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="email">E-mail</label>
+          <input id="email" name="email" type="email" value="<%= values.email || '' %>" autocomplete="email" placeholder="voce@exemplo.com" maxlength="254" required>
+        </div>
+        <div class="field">
+          <label for="phone">Telefone</label>
+          <input id="phone" name="phone" type="tel" value="<%= values.phone || '' %>" autocomplete="tel" placeholder="(11) 99999-9999" maxlength="24" required>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="password">Senha</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required aria-describedby="password-hint">
+          <small id="password-hint">Use pelo menos 8 caracteres.</small>
+        </div>
+        <div class="field">
+          <label for="passwordConfirmation">Confirmar senha</label>
+          <input id="passwordConfirmation" name="passwordConfirmation" type="password" autocomplete="new-password" minlength="8" required>
+        </div>
+      </div>
+      <button class="button button-primary button-full" type="submit">Criar conta e agenda Google</button>
+    </form>
+
+    <p class="card-footer-text">Já tem uma conta? <a href="/login">Entrar</a>.</p>
+  </div>
+</section>
+
+<%- include('partials/footer') %>
