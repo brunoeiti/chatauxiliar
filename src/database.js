@@ -91,6 +91,18 @@ export function openDatabase(databasePath) {
       PRIMARY KEY (user_id, message_id),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_contact_aliases (
+      user_id INTEGER NOT NULL,
+      alias_jid TEXT NOT NULL,
+      canonical_jid TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, alias_jid),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_whatsapp_contact_canonical
+      ON whatsapp_contact_aliases(user_id, canonical_jid);
   `);
 
   const chatMessageColumns = database.prepare('PRAGMA table_info(chat_messages)').all();
@@ -396,6 +408,81 @@ export class ChatRepository {
     }
   }
 
+  mergeChannelContact({ userId, channel, sourceContactId, targetContactId }) {
+    if (sourceContactId === targetContactId) return false;
+    this.database.exec('BEGIN IMMEDIATE;');
+    try {
+      const source = this.getChannelConversation(userId, channel, sourceContactId);
+      if (!source) {
+        this.database.exec('COMMIT;');
+        return false;
+      }
+      const target = this.getChannelConversation(userId, channel, targetContactId);
+
+      if (!target) {
+        this.database.prepare(`
+          UPDATE channel_chat_sessions SET contact_id = ?
+          WHERE user_id = ? AND channel = ? AND contact_id = ?
+        `).run(targetContactId, userId, channel, sourceContactId);
+        this.database.prepare(`
+          UPDATE channel_chat_messages SET contact_id = ?
+          WHERE user_id = ? AND channel = ? AND contact_id = ?
+        `).run(targetContactId, userId, channel, sourceContactId);
+      } else {
+        const sourceHistory = JSON.parse(source.agent_history);
+        const targetHistory = JSON.parse(target.agent_history);
+        const history = sourceHistory.length > targetHistory.length ? sourceHistory : targetHistory;
+        const pauseValues = [source.pause_until, target.pause_until].filter(Boolean).sort();
+        this.database.prepare(`
+          UPDATE channel_chat_sessions SET
+            contact_name = COALESCE(?, contact_name),
+            pause_until = ?,
+            agent_history = ?,
+            updated_at = CURRENT_TIMESTAMP
+          WHERE user_id = ? AND channel = ? AND contact_id = ?
+        `).run(
+          source.contact_name || target.contact_name,
+          pauseValues.at(-1) || null,
+          JSON.stringify(history),
+          userId,
+          channel,
+          targetContactId,
+        );
+
+        const sourceMessages = this.database.prepare(`
+          SELECT id, external_id FROM channel_chat_messages
+          WHERE user_id = ? AND channel = ? AND contact_id = ?
+        `).all(userId, channel, sourceContactId);
+        for (const message of sourceMessages) {
+          if (message.external_id) {
+            const duplicate = this.database.prepare(`
+              SELECT id FROM channel_chat_messages
+              WHERE user_id = ? AND channel = ? AND contact_id = ? AND external_id = ?
+            `).get(userId, channel, targetContactId, message.external_id);
+            if (duplicate) {
+              this.database.prepare('DELETE FROM channel_chat_messages WHERE id = ?').run(message.id);
+              continue;
+            }
+          }
+          this.database.prepare(`
+            UPDATE channel_chat_messages SET contact_id = ? WHERE id = ?
+          `).run(targetContactId, message.id);
+        }
+
+        this.database.prepare(`
+          DELETE FROM channel_chat_sessions
+          WHERE user_id = ? AND channel = ? AND contact_id = ?
+        `).run(userId, channel, sourceContactId);
+      }
+
+      this.database.exec('COMMIT;');
+      return true;
+    } catch (error) {
+      this.database.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
   clearChannel(userId, channel) {
     this.database.exec('BEGIN IMMEDIATE;');
     try {
@@ -442,6 +529,23 @@ export class WhatsAppRepository {
 
   delete(userId) {
     this.database.prepare('DELETE FROM whatsapp_accounts WHERE user_id = ?').run(userId);
+  }
+
+  findContactAlias(userId, aliasJid) {
+    return this.database.prepare(`
+      SELECT canonical_jid FROM whatsapp_contact_aliases
+      WHERE user_id = ? AND alias_jid = ?
+    `).get(userId, aliasJid)?.canonical_jid || null;
+  }
+
+  saveContactAlias(userId, aliasJid, canonicalJid) {
+    this.database.prepare(`
+      INSERT INTO whatsapp_contact_aliases (user_id, alias_jid, canonical_jid, updated_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(user_id, alias_jid) DO UPDATE SET
+        canonical_jid = excluded.canonical_jid,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(userId, aliasJid, canonicalJid);
   }
 
   claimMessage(userId, messageId) {

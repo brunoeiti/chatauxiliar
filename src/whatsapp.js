@@ -2,7 +2,10 @@ import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import makeWASocket, {
   Browsers,
+  DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
+  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
@@ -24,6 +27,10 @@ function normalizeJid(value) {
   if (typeof value !== 'string' || !value.includes('@')) return '';
   const [user, server] = value.split('@');
   return `${user.split(':')[0]}@${server}`;
+}
+
+function isPhoneJid(value) {
+  return typeof value === 'string' && value.endsWith('@s.whatsapp.net');
 }
 
 function botReplySignature(remoteJid, text) {
@@ -86,6 +93,9 @@ export class WhatsAppManager {
     socketFactory = makeWASocket,
     authStateFactory = useMultiFileAuthState,
     reconnectDelayMs = 5000,
+    connectionWaitMs = 15_000,
+    versionFactory = fetchLatestWaWebVersion,
+    fallbackVersionFactory = fetchLatestBaileysVersion,
   }) {
     this.users = users;
     this.accounts = accounts;
@@ -97,6 +107,10 @@ export class WhatsAppManager {
     this.socketFactory = socketFactory;
     this.authStateFactory = authStateFactory;
     this.reconnectDelayMs = reconnectDelayMs;
+    this.connectionWaitMs = connectionWaitMs;
+    this.versionFactory = versionFactory;
+    this.fallbackVersionFactory = fallbackVersionFactory;
+    this.versionCache = null;
     this.runtimes = new Map();
     this.queues = new Map();
     this.shuttingDown = false;
@@ -118,7 +132,9 @@ export class WhatsAppManager {
     if (this.shuttingDown) return;
     const existing = this.runtimes.get(user.id);
     if (existing?.startPromise) return existing.startPromise;
-    if (['connected', 'connecting', 'qr'].includes(existing?.status)) return;
+    if (existing?.status === 'connected' && existing.socket) return;
+    if (existing?.status === 'qr' && existing.qr) return;
+    if (existing?.status === 'connecting' && Date.now() - existing.startedAt < 20_000) return;
 
     const runtime = existing || {
       user,
@@ -136,6 +152,7 @@ export class WhatsAppManager {
     };
     runtime.user = user;
     runtime.status = 'connecting';
+    runtime.startedAt = Date.now();
     runtime.error = null;
     runtime.qr = null;
     runtime.intentionalClose = false;
@@ -167,21 +184,50 @@ export class WhatsAppManager {
     return runtime.startPromise;
   }
 
+  async resolveVersion() {
+    if (this.versionCache && this.versionCache.expiresAt > Date.now()) {
+      return this.versionCache.value;
+    }
+
+    let version;
+    try {
+      const result = await this.versionFactory();
+      version = result.version;
+    } catch {
+      try {
+        const result = await this.fallbackVersionFactory();
+        version = result.version;
+      } catch {
+        version = DEFAULT_CONNECTION_CONFIG.version;
+      }
+    }
+
+    this.versionCache = { value: version, expiresAt: Date.now() + 5 * 60 * 1000 };
+    return version;
+  }
+
   async createConnection(runtime) {
     const { user } = runtime;
+    const version = await this.resolveVersion();
     await mkdir(this.authPath(user.id), { recursive: true });
     const { state, saveCreds } = await this.authStateFactory(this.authPath(user.id));
+    if (!state.creds.registered && this.accounts.findByUserId(user.id)) {
+      // Um vínculo antigo no banco não é suficiente: sem registro, o socket não consegue abrir.
+      console.warn(`Credenciais WhatsApp não registradas para o usuário ${user.id}; vínculo obsoleto removido.`);
+      this.accounts.delete(user.id);
+    }
     const socket = this.socketFactory({
+      version,
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
       },
-      browser: Browsers.macOS('ChatAuxiliar'),
+      browser: Browsers.macOS('Chrome'),
       logger: baileysLogger,
       printQRInTerminal: false,
       syncFullHistory: false,
       markOnlineOnConnect: false,
-      // Evita o defeito conhecido de fetchPrivacySettings() na rc14 durante reconexões.
+      // Evita falhas de fetchPrivacySettings() durante reconexões.
       // Essas consultas de props/blocklist/privacidade não são necessárias para o chat.
       fireInitQueries: false,
       connectTimeoutMs: 60_000,
@@ -227,7 +273,7 @@ export class WhatsAppManager {
         runtime.intentionalClose = true;
         console.warn(`WhatsApp recusado para o usuário ${user.id}: número conectado diverge do perfil.`);
         await runtime.socket?.logout().catch(() => {});
-        await rm(this.authPath(user.id), { recursive: true, force: true });
+        await this.removeConnectionData(user.id);
         return;
       }
 
@@ -305,7 +351,7 @@ export class WhatsAppManager {
     if (event.type !== 'notify' || runtime.status !== 'connected') return;
 
     for (const message of event.messages) {
-      const remoteJid = message.key?.remoteJid;
+      const remoteJid = await this.resolveContactJid(runtime, message);
       const messageId = message.key?.id;
       const text = messageText(message);
       const isPrivate = remoteJid
@@ -350,6 +396,43 @@ export class WhatsAppManager {
     }
   }
 
+  async resolveContactJid(runtime, message) {
+    const userId = runtime.user.id;
+    const remoteJid = message.key?.remoteJid || '';
+    const candidates = [
+      remoteJid,
+      message.key?.remoteJidAlt,
+      message.key?.participantAlt,
+      message.key?.participantPn,
+      ...(!message.key?.fromMe ? [message.key?.senderPn] : []),
+    ].filter(Boolean).map(normalizeJid);
+    const phoneJid = candidates.find(isPhoneJid);
+    const canonicalJid = phoneJid
+      || this.accounts.findContactAlias(userId, normalizeJid(remoteJid))
+      || normalizeJid(remoteJid);
+
+    if (!canonicalJid) return remoteJid;
+
+    const aliases = new Set([
+      ...candidates,
+      message.key?.participantLid,
+      message.key?.senderLid,
+    ].filter((value) => typeof value === 'string' && value.includes('@')).map(normalizeJid));
+
+    for (const alias of aliases) {
+      this.accounts.saveContactAlias(userId, alias, canonicalJid);
+      if (alias !== canonicalJid) {
+        this.chats.mergeChannelContact({
+          userId,
+          channel: 'whatsapp',
+          sourceContactId: alias,
+          targetContactId: canonicalJid,
+        });
+      }
+    }
+    return canonicalJid;
+  }
+
   isOwnJid(runtime, remoteJid) {
     return Boolean(remoteJid && runtime.ownJids.has(normalizeJid(remoteJid)));
   }
@@ -388,11 +471,43 @@ export class WhatsAppManager {
     console.log(`[WhatsApp] IA pausada por 10 minutos para ${remoteJid}.`);
   }
 
-  async sendProfessionalMessage(userId, remoteJid, text) {
-    const runtime = this.runtimes.get(userId);
-    if (!runtime || runtime.status !== 'connected') {
-      throw new Error('O WhatsApp precisa estar conectado para enviar a mensagem.');
+  async ensureConnected(userId) {
+    let runtime = this.runtimes.get(userId);
+    if (runtime?.status === 'connected' && runtime.socket) return runtime;
+
+    const linkedAccount = this.accounts.findByUserId(userId);
+    if (!linkedAccount) {
+      throw new Error('Nenhuma conta WhatsApp está vinculada. Conecte-a pelo perfil antes de enviar.');
     }
+
+    const user = this.users.findById(userId);
+    if (!user) throw new Error('Usuário não encontrado.');
+
+    if (runtime?.status === 'connected' && !runtime.socket) {
+      runtime.status = 'disconnected';
+    }
+    await this.start(user);
+
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < this.connectionWaitMs) {
+      runtime = this.runtimes.get(userId);
+      if (runtime?.status === 'connected' && runtime.socket) return runtime;
+      if (runtime?.status === 'error') {
+        throw new Error(runtime.error || 'Não foi possível conectar o WhatsApp.');
+      }
+      if (!this.accounts.findByUserId(userId)) {
+        throw new Error('A sessão do WhatsApp foi desvinculada. Conecte-a novamente pelo perfil.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    const status = this.runtimes.get(userId)?.status || 'não iniciado';
+    console.warn(`Envio pelo painel aguardou conexão do usuário ${userId}; estado: ${status}.`);
+    throw new Error('A conexão do WhatsApp está sendo restabelecida. Tente novamente em alguns segundos.');
+  }
+
+  async sendProfessionalMessage(userId, remoteJid, text) {
+    const runtime = await this.ensureConnected(userId);
     if (!this.chats.getChannelConversation(userId, 'whatsapp', remoteJid)) {
       throw new Error('Conversa não encontrada.');
     }

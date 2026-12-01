@@ -109,7 +109,7 @@ As credenciais são salvas por usuário em `data/whatsapp-auth/` e restauradas q
 
 O assistente processa mensagens de texto de conversas privadas recebidas pelo número conectado. A conversa enviada para o **próprio número** usa o agente completo, compartilha a memória com o chat do portal e aparece na página web com o marcador **WhatsApp**, atualizado automaticamente. As respostas do bot são identificadas para não serem processadas novamente como entrada.
 
-Mensagens de **clientes** iniciam um chat separado com o assistente virtual do profissional, identificado pelo nome cadastrado. Esse agente usa memória própria por contato, consulta disponibilidade por dia ou semana, ordena horários próximos do solicitado e oferece alternativas quando necessário. Ele não cria, edita ou remove eventos.
+Mensagens de **clientes** iniciam um chat separado com o assistente virtual do profissional, identificado pelo nome cadastrado. Esse agente usa memória própria por contato, consulta disponibilidade por dia ou semana, ordena horários próximos do solicitado e oferece alternativas quando necessário. Ele não cria, edita ou remove eventos. Identidades LID, telefone e sufixos de dispositivo são mapeadas para o número canônico, mantendo uma única conversa, memória e pausa por celular.
 
 A tool pública retorna exclusivamente início, fim e modalidade dos horários livres. Títulos, descrições, IDs, participantes, bloqueios e demais dados do calendário são descartados no servidor e não chegam ao modelo de IA. Intervalos ocupados são usados apenas internamente para evitar oferta de conflitos.
 
@@ -144,7 +144,7 @@ O Baileys é uma biblioteca não oficial, sem afiliação ou endosso do WhatsApp
 
 O código `515` logo após a leitura do QR faz parte do pareamento: o WhatsApp exige um novo socket para concluir a autenticação. A aplicação aguarda a gravação das credenciais e reconecta automaticamente. Um `401` temporário nos 30 segundos seguintes também é tratado como parte dessa sincronização, sem apagar a sessão. Não remova os arquivos de autenticação nem gere outro QR enquanto essa reconexão estiver em andamento.
 
-As consultas iniciais opcionais do Baileys (`fireInitQueries: false`) ficam desativadas porque a versão `7.0.0-rc14` pode falhar em `fetchPrivacySettings()` durante reconexões. Isso não impede autenticação, recebimento ou envio de mensagens, e não exige um novo pareamento.
+As consultas iniciais opcionais do Baileys (`fireInitQueries: false`) ficam desativadas para evitar falhas de `fetchPrivacySettings()` durante reconexões. Isso não impede autenticação, recebimento ou envio de mensagens, e não exige um novo pareamento. A conexão usa a linha estável `6.7.x` e a identidade de navegador `Chrome`, compatível com o WhatsApp Web. A revisão do protocolo é resolvida dinamicamente com `fetchLatestWaWebVersion`, usando a versão do repositório como fallback para evitar rejeições `405/client_too_old`.
 
 ## Execução
 

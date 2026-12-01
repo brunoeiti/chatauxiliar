@@ -69,6 +69,17 @@ const server = app.listen(config.port, () => {
   console.log(`ChatAuxiliar disponível em http://localhost:${config.port}`);
 });
 
+server.on('error', (error) => {
+  console.error('Falha ao iniciar o servidor HTTP:', error);
+  if (error.code === 'EADDRINUSE') {
+    console.error(`A porta ${config.port} já está em uso. Encerre o processo anterior antes de iniciar outro.`);
+  }
+  whatsappManager.shutdown().finally(() => {
+    database.close();
+    process.exit(1);
+  });
+});
+
 function shutdown(signal) {
   console.log(`\n${signal} recebido; encerrando o servidor...`);
   server.close(async () => {

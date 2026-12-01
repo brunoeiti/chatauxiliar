@@ -400,7 +400,12 @@ export function createApp({
     if (!whatsappManager) {
       return res.status(503).json({ error: 'Integração com WhatsApp indisponível.' });
     }
-    return res.json(await whatsappManager.getPublicState(req.user.id));
+    let state = await whatsappManager.getPublicState(req.user.id);
+    if (!state.connected && !state.qrCode && ['idle', 'disconnected', 'qr'].includes(state.status)) {
+      await whatsappManager.start(req.user);
+      state = await whatsappManager.getPublicState(req.user.id);
+    }
+    return res.json(state);
   });
 
   app.post('/whatsapp/conectar', requireAuth, async (req, res, next) => {

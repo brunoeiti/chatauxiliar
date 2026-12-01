@@ -87,9 +87,10 @@ async function setup(t) {
       return socket;
     },
     authStateFactory: async () => ({
-      state: { creds: {}, keys: {} },
+      state: { creds: { registered: true }, keys: {} },
       saveCreds: async () => {},
     }),
+    versionFactory: async () => ({ version: [2, 3000, 1056633114], isLatest: true }),
   });
 
   await manager.start(user);
@@ -116,11 +117,13 @@ test('valida o telefone considerando DDI e identificador de dispositivo', () => 
   assert.equal(phoneMatches('(11) 99999-9999', '5511988887777@s.whatsapp.net'), false);
 });
 
-test('desativa consultas iniciais opcionais que causam falha na rc14', async (t) => {
+test('desativa consultas iniciais opcionais que podem falhar em reconexões', async (t) => {
   const { socketConfigs } = await setup(t);
   assert.equal(socketConfigs.length, 1);
   assert.equal(socketConfigs[0].fireInitQueries, false);
   assert.equal(socketConfigs[0].syncFullHistory, false);
+  assert.deepEqual(socketConfigs[0].version, [2, 3000, 1056633114]);
+  assert.deepEqual(socketConfigs[0].browser, ['Mac OS', 'Chrome', '14.4.1']);
 });
 
 test('gera QR, vincula a conta e expõe o estado conectado', async (t) => {
@@ -256,6 +259,110 @@ test('registra remetente, conteúdo recebido e resposta enviada', async (t) => {
     line.includes('Resposta enviada para 5521988887777@s.whatsapp.net')
     && line.includes('Resposta da *agenda*.')
   )));
+});
+
+test('reinicia o pareamento quando o estado QR ficou sem código', async (t) => {
+  const { manager, socket, socketConfigs, user } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  const newSocket = new FakeSocket();
+  manager.socketFactory = () => newSocket;
+  runtime.status = 'qr';
+  runtime.qr = null;
+  runtime.socket = null;
+
+  await manager.start(user);
+  assert.equal(runtime.socket, newSocket);
+  assert.equal(socketConfigs.length, 1);
+  assert.notEqual(newSocket, socket);
+});
+
+test('permite nova tentativa após conexão ficar antiga em connecting', async (t) => {
+  const { manager, user } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  const newSocket = new FakeSocket();
+  manager.socketFactory = () => newSocket;
+  runtime.status = 'connecting';
+  runtime.startedAt = Date.now() - 21_000;
+  runtime.socket = null;
+
+  await manager.start(user);
+  assert.equal(runtime.socket, newSocket);
+});
+
+test('remove vínculo obsoleto quando as credenciais não estão registradas', async (t) => {
+  const { manager, accounts, user } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  await manager.handleConnectionUpdate(runtime, { connection: 'open' });
+  assert.ok(accounts.findByUserId(user.id));
+
+  manager.authStateFactory = async () => ({
+    state: { creds: { registered: false }, keys: {} },
+    saveCreds: async () => {},
+  });
+  runtime.status = 'disconnected';
+  runtime.socket = null;
+  await manager.start(user);
+
+  assert.equal(accounts.findByUserId(user.id), undefined);
+  const state = await manager.getPublicState(user.id);
+  assert.equal(state.linked, false);
+  assert.equal(state.connected, false);
+});
+
+test('envio pelo painel aguarda a conta vinculada reconectar', async (t) => {
+  const { manager, socket, user } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  const clientJid = '5521988887777@s.whatsapp.net';
+  await manager.handleConnectionUpdate(runtime, { connection: 'open' });
+  await manager.handleUpsert(runtime, {
+    type: 'notify',
+    messages: [incoming('cliente-antes', 'Olá', clientJid)],
+  });
+
+  const secondSocket = new FakeSocket();
+  manager.socketFactory = () => secondSocket;
+  manager.connectionWaitMs = 300;
+  await manager.handleConnectionUpdate(runtime, {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 500 } } },
+  }, socket);
+  assert.equal(runtime.status, 'disconnected');
+
+  const sending = manager.sendProfessionalMessage(user.id, clientJid, 'Mensagem após reconexão');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await manager.handleConnectionUpdate(runtime, { connection: 'open' }, secondSocket);
+  await sending;
+
+  assert.equal(secondSocket.sent.at(-1).content.text, 'Mensagem após reconexão');
+});
+
+test('agrupa LID e telefone do mesmo cliente em uma única conversa', async (t) => {
+  const { manager, socket, accounts, chats, user, agentRuns } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  const lid = '84121380454570@lid';
+  const phoneJid = '5521988887777@s.whatsapp.net';
+  await manager.handleConnectionUpdate(runtime, { connection: 'open' });
+
+  const byLid = incoming('lid-1', 'Primeira mensagem', lid);
+  byLid.key.senderPn = '5521988887777:3@s.whatsapp.net';
+  await manager.handleUpsert(runtime, { type: 'notify', messages: [byLid] });
+  assert.ok(chats.getChannelConversation(user.id, 'whatsapp', phoneJid));
+  assert.equal(chats.getChannelConversation(user.id, 'whatsapp', lid), undefined);
+  assert.equal(socket.sent[0].jid, phoneJid);
+  assert.equal(accounts.findContactAlias(user.id, lid), phoneJid);
+
+  await manager.handleUpsert(runtime, {
+    type: 'notify',
+    messages: [incoming('lid-2', 'Mesma conversa por LID', lid)],
+  });
+  assert.equal(agentRuns[1].history.length, 2);
+
+  const byPhone = incoming('pn-1', 'Agora pelo telefone', '5521988887777:8@s.whatsapp.net');
+  byPhone.key.remoteJidAlt = lid;
+  await manager.handleUpsert(runtime, { type: 'notify', messages: [byPhone] });
+  assert.equal(agentRuns[2].history.length, 4);
+  assert.equal(chats.listChannelConversations(user.id, 'whatsapp').length, 1);
+  assert.equal(chats.listChannelMessages(user.id, 'whatsapp', phoneJid).length, 6);
 });
 
 test('mensagem profissional pausa a IA e preserva mensagens recebidas na pausa', async (t) => {
