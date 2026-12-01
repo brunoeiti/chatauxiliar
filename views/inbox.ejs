@@ -1,0 +1,80 @@
+<%- include('partials/header', { title: 'Atendimentos' }) %>
+
+<section class="chat-page-heading">
+  <div>
+    <span class="eyebrow">Central de atendimento</span>
+    <h1>Conversas com clientes</h1>
+    <p>Acompanhe a IA e assuma o atendimento quando quiser.</p>
+  </div>
+</section>
+
+<div class="inbox-layout" id="inbox-app" data-contact="<%= selected?.contact_id || '' %>">
+  <aside class="inbox-sidebar">
+    <div class="inbox-sidebar-heading">
+      <h2>Clientes</h2>
+      <span><%= conversations.length %></span>
+    </div>
+    <div class="conversation-list" id="conversation-list">
+      <% if (!conversations.length) { %>
+        <p class="empty-conversations">Nenhum atendimento iniciado pelo cliente ainda.</p>
+      <% } %>
+      <% conversations.forEach((conversation) => { %>
+        <a class="conversation-item <%= selected?.contact_id === conversation.contact_id ? 'active' : '' %>" href="/atendimentos?contato=<%= encodeURIComponent(conversation.contact_id) %>">
+          <span class="conversation-avatar" aria-hidden="true"><%= (conversation.contact_name || conversation.contact_id)[0].toUpperCase() %></span>
+          <span class="conversation-content">
+            <strong><%= conversation.contact_name || conversation.contact_id.split('@')[0] %></strong>
+            <small><%= conversation.last_message || 'Nova conversa' %></small>
+            <% if (conversation.pause_until && Date.parse(conversation.pause_until) > Date.now()) { %>
+              <span class="conversation-paused">IA pausada</span>
+            <% } %>
+          </span>
+        </a>
+      <% }) %>
+    </div>
+  </aside>
+
+  <section class="inbox-conversation">
+    <% if (selected) { %>
+      <header class="inbox-header">
+        <div>
+          <h2><%= selected.contact_name || selected.contact_id.split('@')[0] %></h2>
+          <span><%= selected.contact_id %></span>
+        </div>
+        <span class="pause-badge <%= pauseRemainingSeconds > 0 ? 'active' : '' %>" id="pause-badge" data-remaining="<%= pauseRemainingSeconds %>">
+          <%= pauseRemainingSeconds > 0 ? `IA pausada por ${Math.ceil(pauseRemainingSeconds / 60)} min` : 'IA ativa' %>
+        </span>
+      </header>
+
+      <div class="inbox-messages" id="inbox-messages" aria-live="polite">
+        <% messages.forEach((message) => { %>
+          <div class="inbox-message inbox-<%= message.source %>" data-message-id="<%= message.id %>">
+            <div class="inbox-bubble">
+              <span class="inbox-author"><%= message.source === 'professional' ? 'Você' : message.source === 'client' ? (selected.contact_name || 'Cliente') : 'Assistente IA' %></span>
+              <span><%= message.content %></span>
+            </div>
+          </div>
+        <% }) %>
+      </div>
+
+      <div class="manual-note">
+        Ao enviar uma mensagem, a IA ficará 10 minutos sem responder automaticamente neste chat.
+      </div>
+      <form class="inbox-composer" action="/atendimentos/mensagem" method="post">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="contactId" value="<%= selected.contact_id %>">
+        <label class="sr-only" for="professional-message">Mensagem para o cliente</label>
+        <textarea id="professional-message" name="message" rows="1" maxlength="4000" placeholder="Escreva como profissional..." required></textarea>
+        <button class="chat-send" type="submit" aria-label="Enviar mensagem ao cliente"><span aria-hidden="true">↑</span></button>
+      </form>
+    <% } else { %>
+      <div class="inbox-empty-state">
+        <span aria-hidden="true">✦</span>
+        <h2>Nenhuma conversa selecionada</h2>
+        <p>Quando um cliente enviar uma mensagem ao seu WhatsApp, o atendimento aparecerá aqui.</p>
+      </div>
+    <% } %>
+  </section>
+</div>
+
+<script src="/inbox.js" defer></script>
+<%- include('partials/footer') %>

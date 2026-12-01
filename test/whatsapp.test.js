@@ -258,6 +258,74 @@ test('registra remetente, conteúdo recebido e resposta enviada', async (t) => {
   )));
 });
 
+test('mensagem profissional pausa a IA e preserva mensagens recebidas na pausa', async (t) => {
+  const { manager, chats, user, agentRuns } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  const clientJid = '5521988887777@s.whatsapp.net';
+  await manager.handleConnectionUpdate(runtime, { connection: 'open' });
+
+  await manager.handleUpsert(runtime, {
+    type: 'notify',
+    messages: [incoming('cliente-1', 'Tem horário amanhã?', clientJid)],
+  });
+  assert.equal(agentRuns.length, 1);
+  assert.equal(chats.getChannelConversation(user.id, 'whatsapp', clientJid).pause_until, null);
+
+  await manager.sendProfessionalMessage(user.id, clientJid, 'Olá, eu assumo este atendimento.');
+  const paused = chats.getChannelConversation(user.id, 'whatsapp', clientJid);
+  assert.ok(Date.parse(paused.pause_until) > Date.now() + 9 * 60 * 1000);
+
+  const pausedMessage = incoming('cliente-2', 'Pode ser às 14h?', clientJid);
+  pausedMessage.pushName = 'João Cliente';
+  await manager.handleUpsert(runtime, { type: 'notify', messages: [pausedMessage] });
+  assert.equal(agentRuns.length, 1, 'mensagem durante a pausa não deve chamar o agente');
+  const messages = chats.listChannelMessages(user.id, 'whatsapp', clientJid);
+  assert.deepEqual(messages.map((message) => message.source), ['client', 'agent', 'professional', 'client']);
+  assert.equal(messages[3].content, 'Pode ser às 14h?');
+  assert.equal(chats.getChannelHistory(user.id, 'whatsapp', clientJid).length, 4);
+
+  chats.database.prepare(`
+    UPDATE channel_chat_sessions SET pause_until = ?
+    WHERE user_id = ? AND channel = 'whatsapp' AND contact_id = ?
+  `).run(new Date(Date.now() - 1000).toISOString(), user.id, clientJid);
+  await manager.handleUpsert(runtime, {
+    type: 'notify',
+    messages: [incoming('cliente-3', 'Quero confirmar', clientJid)],
+  });
+  assert.equal(agentRuns.length, 2);
+  assert.equal(agentRuns[1].history.length, 4);
+  assert.equal(agentRuns[1].history[3].content, 'Pode ser às 14h?');
+});
+
+test('mensagem direta no WhatsApp pausa a IA, mas resposta do bot não pausa', async (t) => {
+  const { manager, socket, chats, user, agentRuns } = await setup(t);
+  const runtime = manager.runtimes.get(user.id);
+  const clientJid = '5521988887777@s.whatsapp.net';
+  await manager.handleConnectionUpdate(runtime, { connection: 'open' });
+  await manager.handleUpsert(runtime, {
+    type: 'notify',
+    messages: [incoming('cliente-1', 'Olá', clientJid)],
+  });
+
+  const botMessage = {
+    key: socket.sent[0].result.key,
+    messageTimestamp: Math.floor(Date.now() / 1000),
+    message: { conversation: 'Resposta da *agenda*.' },
+  };
+  await manager.handleUpsert(runtime, { type: 'notify', messages: [botMessage] });
+  assert.equal(chats.getChannelConversation(user.id, 'whatsapp', clientJid).pause_until, null);
+
+  const manual = incoming('manual-1', 'Agora eu respondo pessoalmente.', clientJid);
+  manual.key.fromMe = true;
+  await manager.handleUpsert(runtime, { type: 'notify', messages: [manual] });
+  assert.ok(Date.parse(chats.getChannelConversation(user.id, 'whatsapp', clientJid).pause_until) > Date.now());
+  assert.equal(agentRuns.length, 1);
+  assert.equal(
+    chats.listChannelMessages(user.id, 'whatsapp', clientJid).at(-1).source,
+    'professional',
+  );
+});
+
 test('processa o chat do próprio número, unifica o portal e evita loop do bot', async (t) => {
   const { manager, socket, chats, user, agentRuns } = await setup(t);
   const runtime = manager.runtimes.get(user.id);

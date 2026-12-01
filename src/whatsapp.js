@@ -10,6 +10,7 @@ import QRCode from 'qrcode';
 import pino from 'pino';
 
 const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
+const MANUAL_PAUSE_MS = 10 * 60 * 1000;
 
 function digits(value = '') {
   return String(value).replace(/\D/g, '');
@@ -129,6 +130,7 @@ export class WhatsAppManager {
       pendingCreds: Promise.resolve(),
       restartRequiredAt: 0,
       ownJids: new Set(),
+      contactControllers: new Map(),
       botMessageIds: new Set(),
       botReplySignatures: new Map(),
     };
@@ -312,25 +314,27 @@ export class WhatsAppManager {
         && !remoteJid.endsWith('@broadcast')
         && !remoteJid.endsWith('@newsletter');
       const isSelfConversation = message.key.fromMe && this.isOwnJid(runtime, remoteJid);
-      const isBotReply = isSelfConversation && this.isBotReply(runtime, messageId, remoteJid, text);
+      const isBotReply = message.key.fromMe && this.isBotReply(runtime, messageId, remoteJid, text);
 
       if (isBotReply) continue;
+      if (!remoteJid || !messageId || !isPrivate) continue;
 
-      if (text && isPrivate) {
+      const timestamp = timestampInSeconds(message.messageTimestamp);
+      if (timestamp && timestamp < (Date.now() - 5 * 60 * 1000) / 1000) continue;
+
+      if (message.key.fromMe && !isSelfConversation) {
+        await this.handleProfessionalOutgoing(runtime, remoteJid, message, text);
+        continue;
+      }
+
+      if (text) {
         if (isSelfConversation) {
           console.log(`[WhatsApp] Texto recebido do próprio número (${remoteJid}): ${text}`);
-        } else if (message.key.fromMe) {
-          console.log(`[WhatsApp] Texto próprio ignorado em ${remoteJid}: ${text}`);
         } else {
           console.log(`[WhatsApp] Texto recebido de ${remoteJid}: ${text}`);
         }
       }
 
-      if (!remoteJid || !messageId || !isPrivate) continue;
-      if (message.key.fromMe && !isSelfConversation) continue;
-
-      const timestamp = timestampInSeconds(message.messageTimestamp);
-      if (timestamp && timestamp < (Date.now() - 5 * 60 * 1000) / 1000) continue;
       if (!this.accounts.claimMessage(runtime.user.id, messageId)) continue;
 
       const queueKey = `${runtime.user.id}:${remoteJid}`;
@@ -359,10 +363,60 @@ export class WhatsAppManager {
     return expiresAt >= Date.now();
   }
 
-  async sendWhatsAppText(runtime, remoteJid, text) {
-    const selfConversation = this.isOwnJid(runtime, remoteJid);
+  abortContact(runtime, remoteJid) {
+    const controllers = runtime.contactControllers.get(remoteJid);
+    if (!controllers) return;
+    for (const controller of controllers) controller.abort();
+    runtime.contactControllers.delete(remoteJid);
+  }
+
+  async handleProfessionalOutgoing(runtime, remoteJid, message, text) {
+    const content = text || '[Mensagem sem texto]';
+    this.abortContact(runtime, remoteJid);
+    this.chats.appendChannelMessage({
+      userId: runtime.user.id,
+      channel: 'whatsapp',
+      contactId: remoteJid,
+      role: 'assistant',
+      source: 'professional',
+      content,
+      historyItem: { role: 'assistant', content },
+      externalId: message.key.id,
+      pauseUntil: new Date(Date.now() + MANUAL_PAUSE_MS).toISOString(),
+    });
+    console.log(`[WhatsApp] Mensagem manual do profissional para ${remoteJid}: ${content}`);
+    console.log(`[WhatsApp] IA pausada por 10 minutos para ${remoteJid}.`);
+  }
+
+  async sendProfessionalMessage(userId, remoteJid, text) {
+    const runtime = this.runtimes.get(userId);
+    if (!runtime || runtime.status !== 'connected') {
+      throw new Error('O WhatsApp precisa estar conectado para enviar a mensagem.');
+    }
+    if (!this.chats.getChannelConversation(userId, 'whatsapp', remoteJid)) {
+      throw new Error('Conversa não encontrada.');
+    }
+
+    this.abortContact(runtime, remoteJid);
+    const sent = await this.sendWhatsAppText(runtime, remoteJid, text, { automatic: false });
+    this.chats.appendChannelMessage({
+      userId,
+      channel: 'whatsapp',
+      contactId: remoteJid,
+      role: 'assistant',
+      source: 'professional',
+      content: text,
+      historyItem: { role: 'assistant', content: text },
+      externalId: sent?.key?.id || null,
+      pauseUntil: new Date(Date.now() + MANUAL_PAUSE_MS).toISOString(),
+    });
+    console.log(`[WhatsApp] Mensagem do painel enviada para ${remoteJid}: ${text}`);
+    return sent;
+  }
+
+  async sendWhatsAppText(runtime, remoteJid, text, { automatic = true } = {}) {
     const signature = botReplySignature(remoteJid, text);
-    if (selfConversation) {
+    if (automatic) {
       runtime.botReplySignatures.set(signature, Date.now() + 60_000);
       if (runtime.botReplySignatures.size > 100) {
         const oldest = runtime.botReplySignatures.keys().next().value;
@@ -372,7 +426,7 @@ export class WhatsAppManager {
 
     try {
       const sent = await runtime.socket?.sendMessage(remoteJid, { text });
-      if (selfConversation && sent?.key?.id) {
+      if (automatic && sent?.key?.id) {
         runtime.botMessageIds.add(sent.key.id);
         if (runtime.botMessageIds.size > 500) {
           const oldest = runtime.botMessageIds.values().next().value;
@@ -408,11 +462,33 @@ export class WhatsAppManager {
     }
 
     const selfConversation = message.key.fromMe && this.isOwnJid(runtime, remoteJid);
+
+    if (!selfConversation) {
+      const conversation = this.chats.getChannelConversation(runtime.user.id, 'whatsapp', remoteJid);
+      if (conversation?.pause_until && Date.parse(conversation.pause_until) > Date.now()) {
+        this.chats.appendChannelMessage({
+          userId: runtime.user.id,
+          channel: 'whatsapp',
+          contactId: remoteJid,
+          contactName: message.pushName || null,
+          role: 'user',
+          source: 'client',
+          content: text,
+          historyItem: { role: 'user', content: text },
+        });
+        console.log(`[WhatsApp] Mensagem armazenada sem resposta automática durante a pausa de ${remoteJid}.`);
+        return;
+      }
+    }
+
     const agentFactory = selfConversation ? this.chatAgentFactory : this.clientAgentFactory;
     if (!agentFactory) return;
 
     const controller = new AbortController();
     runtime.controllers.add(controller);
+    const contactControllers = runtime.contactControllers.get(remoteJid) || new Set();
+    contactControllers.add(controller);
+    runtime.contactControllers.set(remoteJid, contactControllers);
 
     try {
       await runtime.socket?.readMessages([message.key]).catch(() => {});
@@ -445,6 +521,7 @@ export class WhatsAppManager {
           history: result.history,
           userMessage: text,
           assistantMessage: reply,
+          contactName: message.pushName || null,
         });
       }
 
@@ -465,6 +542,8 @@ export class WhatsAppManager {
       }
     } finally {
       runtime.controllers.delete(controller);
+      contactControllers.delete(controller);
+      if (contactControllers.size === 0) runtime.contactControllers.delete(remoteJid);
       await runtime.socket?.sendPresenceUpdate('paused', remoteJid).catch(() => {});
     }
   }

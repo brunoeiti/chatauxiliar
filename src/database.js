@@ -51,6 +51,8 @@ export function openDatabase(databasePath) {
       user_id INTEGER NOT NULL,
       channel TEXT NOT NULL,
       contact_id TEXT NOT NULL,
+      contact_name TEXT,
+      pause_until TEXT,
       agent_history TEXT NOT NULL DEFAULT '[]',
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (user_id, channel, contact_id),
@@ -63,6 +65,8 @@ export function openDatabase(databasePath) {
       channel TEXT NOT NULL,
       contact_id TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      source TEXT NOT NULL DEFAULT 'agent',
+      external_id TEXT,
       content TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -93,6 +97,27 @@ export function openDatabase(databasePath) {
   if (!chatMessageColumns.some((column) => column.name === 'channel')) {
     database.exec("ALTER TABLE chat_messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'web';");
   }
+
+  const channelSessionColumns = database.prepare('PRAGMA table_info(channel_chat_sessions)').all();
+  if (!channelSessionColumns.some((column) => column.name === 'contact_name')) {
+    database.exec('ALTER TABLE channel_chat_sessions ADD COLUMN contact_name TEXT;');
+  }
+  if (!channelSessionColumns.some((column) => column.name === 'pause_until')) {
+    database.exec('ALTER TABLE channel_chat_sessions ADD COLUMN pause_until TEXT;');
+  }
+
+  const channelMessageColumns = database.prepare('PRAGMA table_info(channel_chat_messages)').all();
+  if (!channelMessageColumns.some((column) => column.name === 'source')) {
+    database.exec("ALTER TABLE channel_chat_messages ADD COLUMN source TEXT NOT NULL DEFAULT 'agent';");
+  }
+  if (!channelMessageColumns.some((column) => column.name === 'external_id')) {
+    database.exec('ALTER TABLE channel_chat_messages ADD COLUMN external_id TEXT;');
+  }
+  database.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_channel_message_external_id
+    ON channel_chat_messages(user_id, channel, contact_id, external_id)
+    WHERE external_id IS NOT NULL;
+  `);
 
   return database;
 }
@@ -225,25 +250,146 @@ export class ChatRepository {
     history,
     userMessage,
     assistantMessage,
+    contactName = null,
   }) {
     this.database.exec('BEGIN IMMEDIATE;');
     try {
       this.database.prepare(`
         INSERT INTO channel_chat_sessions (
-          user_id, channel, contact_id, agent_history, updated_at
-        ) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+          user_id, channel, contact_id, contact_name, agent_history, updated_at
+        ) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id, channel, contact_id) DO UPDATE SET
+          contact_name = COALESCE(excluded.contact_name, channel_chat_sessions.contact_name),
           agent_history = excluded.agent_history,
           updated_at = CURRENT_TIMESTAMP
-      `).run(userId, channel, contactId, JSON.stringify(history));
+      `).run(userId, channel, contactId, contactName, JSON.stringify(history));
 
       const insertMessage = this.database.prepare(`
-        INSERT INTO channel_chat_messages (user_id, channel, contact_id, role, content)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO channel_chat_messages (
+          user_id, channel, contact_id, role, source, content
+        ) VALUES (?, ?, ?, ?, ?, ?)
       `);
-      insertMessage.run(userId, channel, contactId, 'user', userMessage);
-      insertMessage.run(userId, channel, contactId, 'assistant', assistantMessage);
+      insertMessage.run(userId, channel, contactId, 'user', 'client', userMessage);
+      insertMessage.run(userId, channel, contactId, 'assistant', 'agent', assistantMessage);
       this.database.exec('COMMIT;');
+    } catch (error) {
+      this.database.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+
+  getChannelConversation(userId, channel, contactId) {
+    return this.database.prepare(`
+      SELECT * FROM channel_chat_sessions
+      WHERE user_id = ? AND channel = ? AND contact_id = ?
+    `).get(userId, channel, contactId);
+  }
+
+  listChannelConversations(userId, channel = 'whatsapp') {
+    return this.database.prepare(`
+      SELECT
+        s.contact_id,
+        s.contact_name,
+        s.pause_until,
+        s.updated_at,
+        (
+          SELECT content FROM channel_chat_messages m
+          WHERE m.user_id = s.user_id AND m.channel = s.channel
+            AND m.contact_id = s.contact_id
+          ORDER BY m.id DESC LIMIT 1
+        ) AS last_message,
+        (
+          SELECT source FROM channel_chat_messages m
+          WHERE m.user_id = s.user_id AND m.channel = s.channel
+            AND m.contact_id = s.contact_id
+          ORDER BY m.id DESC LIMIT 1
+        ) AS last_message_source,
+        (
+          SELECT created_at FROM channel_chat_messages m
+          WHERE m.user_id = s.user_id AND m.channel = s.channel
+            AND m.contact_id = s.contact_id
+          ORDER BY m.id DESC LIMIT 1
+        ) AS last_message_at,
+        (
+          SELECT COUNT(*) FROM channel_chat_messages m
+          WHERE m.user_id = s.user_id AND m.channel = s.channel
+            AND m.contact_id = s.contact_id
+        ) AS message_count
+      FROM channel_chat_sessions s
+      WHERE s.user_id = ? AND s.channel = ?
+      ORDER BY COALESCE(last_message_at, s.updated_at) DESC, s.contact_id DESC
+    `).all(userId, channel);
+  }
+
+  listChannelMessages(userId, channel, contactId, limit = 100) {
+    const messages = this.database.prepare(`
+      SELECT id, role, source, external_id, content, created_at
+      FROM channel_chat_messages
+      WHERE user_id = ? AND channel = ? AND contact_id = ?
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(userId, channel, contactId, limit);
+    return messages.reverse();
+  }
+
+  appendChannelMessage({
+    userId,
+    channel,
+    contactId,
+    contactName = null,
+    role,
+    source,
+    content,
+    historyItem,
+    externalId = null,
+    pauseUntil = null,
+  }) {
+    this.database.exec('BEGIN IMMEDIATE;');
+    try {
+      if (externalId) {
+        const existing = this.database.prepare(`
+          SELECT id FROM channel_chat_messages
+          WHERE user_id = ? AND channel = ? AND contact_id = ? AND external_id = ?
+        `).get(userId, channel, contactId, externalId);
+        if (existing) {
+          this.database.exec('COMMIT;');
+          return { id: existing.id, duplicate: true };
+        }
+      }
+
+      const current = this.database.prepare(`
+        SELECT agent_history FROM channel_chat_sessions
+        WHERE user_id = ? AND channel = ? AND contact_id = ?
+      `).get(userId, channel, contactId);
+      const currentHistory = current ? JSON.parse(current.agent_history) : [];
+      const history = historyItem ? [...currentHistory, historyItem] : currentHistory;
+
+      this.database.prepare(`
+        INSERT INTO channel_chat_sessions (
+          user_id, channel, contact_id, contact_name, pause_until,
+          agent_history, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, channel, contact_id) DO UPDATE SET
+          contact_name = COALESCE(excluded.contact_name, channel_chat_sessions.contact_name),
+          pause_until = COALESCE(excluded.pause_until, channel_chat_sessions.pause_until),
+          agent_history = excluded.agent_history,
+          updated_at = CURRENT_TIMESTAMP
+      `).run(
+        userId,
+        channel,
+        contactId,
+        contactName,
+        pauseUntil,
+        JSON.stringify(history),
+      );
+
+      const result = this.database.prepare(`
+        INSERT INTO channel_chat_messages (
+          user_id, channel, contact_id, role, source, external_id, content
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(userId, channel, contactId, role, source, externalId, content);
+      this.database.exec('COMMIT;');
+      return { id: result.lastInsertRowid, duplicate: false };
     } catch (error) {
       this.database.exec('ROLLBACK;');
       throw error;

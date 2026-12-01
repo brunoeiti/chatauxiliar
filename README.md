@@ -16,6 +16,8 @@ Aplicação Node.js para cadastro e gerenciamento de usuários. Cada cadastro cr
 - Integração com WhatsApp Web via Baileys, QR Code no perfil e reconexão automática.
 - Respostas pelo WhatsApp com memória isolada por contato e as mesmas tools da agenda para o profissional.
 - Agente separado para clientes, com acesso somente a horários livres e modalidades, sem dados privados do calendário.
+- Caixa de entrada no portal com lista de clientes, histórico e resposta manual pelo profissional.
+- Pausa de 10 minutos da IA por contato após mensagem manual, preservando o contexto durante a pausa.
 - Desvinculação do WhatsApp com remoção das credenciais e preservação do histórico unificado no portal.
 - Senhas protegidas com bcrypt, proteção CSRF e cabeçalhos de segurança.
 
@@ -109,7 +111,21 @@ O assistente processa mensagens de texto de conversas privadas recebidas pelo n�
 
 Mensagens de **clientes** iniciam um chat separado com o assistente virtual do profissional, identificado pelo nome cadastrado. Esse agente usa memória própria por contato, consulta disponibilidade por dia ou semana, ordena horários próximos do solicitado e oferece alternativas quando necessário. Ele não cria, edita ou remove eventos.
 
-A tool pública retorna exclusivamente início, fim e modalidade dos horários livres. Títulos, descrições, IDs, participantes, bloqueios e demais dados do calendário são descartados no servidor e não chegam ao modelo de IA. Intervalos ocupados são usados apenas internamente para evitar oferta de conflitos. Esses chats não aparecem no histórico unificado do portal.
+A tool pública retorna exclusivamente início, fim e modalidade dos horários livres. Títulos, descrições, IDs, participantes, bloqueios e demais dados do calendário são descartados no servidor e não chegam ao modelo de IA. Intervalos ocupados são usados apenas internamente para evitar oferta de conflitos.
+
+### Central de atendimentos
+
+A página `/atendimentos` lista os clientes, o histórico e a última mensagem de cada conversa. O profissional pode abrir um atendimento e responder manualmente pelo portal; a mensagem é enviada pela conexão Baileys vinculada.
+
+Quando o profissional envia uma mensagem diretamente ao cliente, pelo WhatsApp ou pelo painel:
+
+1. A IA é pausada por **10 minutos** somente naquele contato.
+2. Uma resposta automática que ainda estiver sendo gerada é cancelada.
+3. A mensagem profissional entra no histórico como uma resposta anterior do assistente.
+4. Mensagens do cliente recebidas durante a pausa são armazenadas e adicionadas ao contexto, mas não recebem resposta automática.
+5. Na próxima mensagem após o término da pausa, o agente usa todo esse contexto para responder.
+
+Respostas enviadas pelo próprio bot são identificadas por ID e assinatura para não serem confundidas com uma mensagem manual. O painel é atualizado automaticamente e mostra o tempo de pausa restante. Esses atendimentos não aparecem no histórico unificado do chat pessoal `/chat`.
 
 O console registra o texto recebido e o respectivo remetente, mensagens próprias para outros contatos ignoradas e cada resposta efetivamente enviada. Os textos dessas conversas são dados sensíveis; ajuste ou desative os logs antes de usar em um ambiente compartilhado.
 

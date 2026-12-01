@@ -429,6 +429,53 @@ export function createApp({
     }
   });
 
+  function inboxData(userId, requestedContactId) {
+    const conversations = chats ? chats.listChannelConversations(userId, 'whatsapp') : [];
+    const contactId = requestedContactId || conversations[0]?.contact_id || null;
+    const selected = contactId && chats
+      ? chats.getChannelConversation(userId, 'whatsapp', contactId)
+      : null;
+    const messages = selected
+      ? chats.listChannelMessages(userId, 'whatsapp', contactId)
+      : [];
+    const pauseRemainingSeconds = selected?.pause_until
+      ? Math.max(0, Math.ceil((Date.parse(selected.pause_until) - Date.now()) / 1000))
+      : 0;
+    return { conversations, selected, messages, pauseRemainingSeconds };
+  }
+
+  app.get('/atendimentos', requireAuth, (req, res) => {
+    res.render('inbox', inboxData(req.user.id, req.query.contato));
+  });
+
+  app.get('/api/atendimentos', requireApiAuth, (req, res) => {
+    res.json(inboxData(req.user.id, req.query.contato));
+  });
+
+  app.post('/atendimentos/mensagem', requireAuth, async (req, res) => {
+    const contactId = typeof req.body.contactId === 'string' ? req.body.contactId : '';
+    const message = typeof req.body.message === 'string' ? req.body.message.trim() : '';
+    const returnTo = `/atendimentos?contato=${encodeURIComponent(contactId)}`;
+
+    if (!chats?.getChannelConversation(req.user.id, 'whatsapp', contactId)) {
+      setFlash(req, 'error', 'Conversa não encontrada.');
+      return res.redirect('/atendimentos');
+    }
+    if (!message || message.length > 4000 || !whatsappManager) {
+      setFlash(req, 'error', 'Escreva uma mensagem de 1 a 4.000 caracteres.');
+      return res.redirect(returnTo);
+    }
+
+    try {
+      await whatsappManager.sendProfessionalMessage(req.user.id, contactId, message);
+      setFlash(req, 'success', 'Mensagem enviada. A IA ficará pausada neste chat por 10 minutos.');
+    } catch (error) {
+      console.error('Erro ao enviar mensagem profissional pelo painel:', error);
+      setFlash(req, 'error', error.message || 'Não foi possível enviar a mensagem.');
+    }
+    return res.redirect(returnTo);
+  });
+
   app.get('/chat', requireAuth, (req, res) => {
     res.render('chat', {
       messages: chats ? chats.listMessages(req.user.id) : [],

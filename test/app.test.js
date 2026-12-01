@@ -48,11 +48,26 @@ function setup(t) {
   const whatsappManager = {
     startCalls: 0,
     unlinkCalls: 0,
+    professionalMessages: [],
     async start() {
       this.startCalls += 1;
     },
     async unlink() {
       this.unlinkCalls += 1;
+    },
+    async sendProfessionalMessage(userId, contactId, content) {
+      this.professionalMessages.push({ userId, contactId, content });
+      chats.appendChannelMessage({
+        userId,
+        channel: 'whatsapp',
+        contactId,
+        role: 'assistant',
+        source: 'professional',
+        content,
+        historyItem: { role: 'assistant', content },
+        pauseUntil: new Date(Date.now() + 600000).toISOString(),
+      });
+      return { key: { id: 'manual-panel' } };
     },
     async getPublicState() {
       return {
@@ -338,6 +353,41 @@ test('disponibiliza mensagens do WhatsApp no chat web com identificação do can
   const page = await agent.get('/chat').expect(200);
   assert.match(page.text, /Mensagem do próprio WhatsApp/);
   assert.match(page.text, /message-source">WhatsApp/);
+});
+
+test('lista atendimentos e permite resposta profissional pelo painel', async (t) => {
+  const { app, chats, whatsappManager } = setup(t);
+  const agent = await registerAgent(app);
+  const contactId = '5521988887777@s.whatsapp.net';
+  chats.appendChannelMessage({
+    userId: 1,
+    channel: 'whatsapp',
+    contactId,
+    contactName: 'João Cliente',
+    role: 'user',
+    source: 'client',
+    content: 'Tem disponibilidade amanhã?',
+    historyItem: { role: 'user', content: 'Tem disponibilidade amanhã?' },
+  });
+
+  const inbox = await agent.get('/atendimentos').expect(200);
+  assert.match(inbox.text, /João Cliente/);
+  assert.match(inbox.text, /Tem disponibilidade amanhã/);
+
+  const response = await postForm(agent, '/atendimentos/mensagem', {
+    contactId,
+    message: 'Sim, às 14h.',
+  }, '/atendimentos');
+  assert.equal(response.status, 302);
+  assert.deepEqual(whatsappManager.professionalMessages, [{
+    userId: 1,
+    contactId,
+    content: 'Sim, às 14h.',
+  }]);
+
+  const updated = await agent.get('/atendimentos').expect(200);
+  assert.match(updated.text, /Sim, às 14h/);
+  assert.match(updated.text, /IA pausada/);
 });
 
 test('apresenta QR do WhatsApp no perfil e permite desvincular', async (t) => {
