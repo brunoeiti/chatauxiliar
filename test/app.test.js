@@ -45,6 +45,26 @@ function setup(t) {
   const chats = new ChatRepository(database);
   const calendarService = createFakeCalendarService();
   const agentRuns = [];
+  const whatsappManager = {
+    startCalls: 0,
+    unlinkCalls: 0,
+    async start() {
+      this.startCalls += 1;
+    },
+    async unlink() {
+      this.unlinkCalls += 1;
+    },
+    async getPublicState() {
+      return {
+        status: 'qr',
+        connected: false,
+        linked: false,
+        phoneNumber: null,
+        error: null,
+        qrCode: 'data:image/png;base64,QR_SIMULADO',
+      };
+    },
+  };
   const chatAgentFactory = ({ calendarId }) => ({
     async run(message, history) {
       agentRuns.push({ calendarId, message, history });
@@ -64,6 +84,7 @@ function setup(t) {
     calendarService,
     chats,
     chatAgentFactory,
+    whatsappManager,
     config: {
       isProduction: false,
       sessionSecret: 'test-secret-with-at-least-32-characters',
@@ -72,7 +93,7 @@ function setup(t) {
   });
 
   t.after(() => database.close());
-  return { app, users, chats, calendarService, agentRuns };
+  return { app, users, chats, calendarService, agentRuns, whatsappManager };
 }
 
 function registration(overrides = {}) {
@@ -297,6 +318,43 @@ test('valida mensagens do chat sem executar o agente', async (t) => {
   assert.equal(response.status, 422);
   assert.equal(agentRuns.length, 0);
   assert.equal(chats.listMessages(1).length, 0);
+});
+
+test('disponibiliza mensagens do WhatsApp no chat web com identificação do canal', async (t) => {
+  const { app, chats } = setup(t);
+  const agent = await registerAgent(app);
+  chats.saveTurn({
+    userId: 1,
+    history: [],
+    userMessage: 'Mensagem do próprio WhatsApp',
+    assistantMessage: 'Resposta do agente pelo WhatsApp',
+    channel: 'whatsapp',
+  });
+
+  const response = await agent.get('/api/chat/messages').expect(200);
+  assert.deepEqual(response.body.messages.map((message) => message.channel), ['whatsapp', 'whatsapp']);
+  assert.equal(response.body.messages[0].content, 'Mensagem do próprio WhatsApp');
+
+  const page = await agent.get('/chat').expect(200);
+  assert.match(page.text, /Mensagem do próprio WhatsApp/);
+  assert.match(page.text, /message-source">WhatsApp/);
+});
+
+test('apresenta QR do WhatsApp no perfil e permite desvincular', async (t) => {
+  const { app, whatsappManager } = setup(t);
+  const agent = await registerAgent(app);
+
+  const profile = await agent.get('/perfil').expect(200);
+  assert.match(profile.text, /Conectar WhatsApp/);
+  assert.match(profile.text, /data:image\/png;base64,QR_SIMULADO/);
+  assert.ok(whatsappManager.startCalls >= 1);
+
+  const status = await agent.get('/api/whatsapp/status').expect(200);
+  assert.equal(status.body.status, 'qr');
+
+  const response = await postForm(agent, '/whatsapp/desvincular', {}, '/perfil');
+  assert.equal(response.status, 302);
+  assert.equal(whatsappManager.unlinkCalls, 1);
 });
 
 test('exige token CSRF válido nos formulários', async (t) => {

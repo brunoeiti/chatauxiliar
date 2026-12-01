@@ -72,12 +72,13 @@ export function createOpenRouterChatAgentFactory({
 
     return {
       modelName,
-      run(message, history) {
+      run(message, history, options = {}) {
         return runner.run(agent, [
           ...history,
           { role: 'user', content: message },
         ], {
           maxTurns: 8,
+          signal: options.signal,
           toolExecution: { maxFunctionToolConcurrency: 1 },
         });
       },

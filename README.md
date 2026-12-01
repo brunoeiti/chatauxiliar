@@ -13,6 +13,10 @@ Aplicação Node.js para cadastro e gerenciamento de usuários. Cada cadastro cr
 - Persistência local em SQLite, incluindo ID da agenda, regra de acesso e histórico do chat.
 - Chat autenticado com OpenAI Agents SDK, OpenRouter e tools da agenda.
 - Consulta de eventos por dia ou semana e criação, edição e remoção de horários pelo chat.
+- Integração com WhatsApp Web via Baileys, QR Code no perfil e reconexão automática.
+- Respostas pelo WhatsApp com memória isolada por contato e as mesmas tools da agenda para o profissional.
+- Agente separado para clientes, com acesso somente a horários livres e modalidades, sem dados privados do calendário.
+- Desvinculação do WhatsApp com remoção das credenciais e preservação do histórico unificado no portal.
 - Senhas protegidas com bcrypt, proteção CSRF e cabeçalhos de segurança.
 
 ## Requisitos
@@ -41,6 +45,8 @@ GOOGLE_CALENDAR_TIME_ZONE=America/Sao_Paulo
 OPENROUTER_API_KEY=sua-chave-do-openrouter
 OPENROUTER_MODEL=nvidia/nemotron-3.5-super-vl:free
 OPENROUTER_SITE_URL=http://localhost:3000
+WHATSAPP_AUTH_PATH=./data/whatsapp-auth
+BAILEYS_LOG_LEVEL=warn
 ```
 
 Coloque a chave da conta de serviço no caminho indicado por `GOOGLE_SERVICE_ACCOUNT_FILE`. O diretório `credentials/`, o `.env` e os bancos SQLite estão excluídos do Git.
@@ -88,6 +94,42 @@ As tools não aceitam `calendarId` como entrada: o servidor fixa a agenda do usu
 
 > As mensagens e os dados necessários das tools são enviados ao OpenRouter e ao provedor do modelo para gerar as respostas. A chave `OPENROUTER_API_KEY` permanece somente no servidor. O tracing do OpenAI Agents SDK está desativado, pois a inferência é feita pelo OpenRouter.
 
+## WhatsApp com Baileys
+
+O perfil inicia automaticamente a conexão e apresenta o QR Code quando ainda não existe uma conta vinculada:
+
+1. Confirme que o telefone do perfil é o mesmo da conta WhatsApp que será conectada.
+2. No celular, abra **WhatsApp > Aparelhos conectados > Conectar aparelho**.
+3. Escaneie o QR exibido no perfil. O código é atualizado pelo Baileys enquanto necessário.
+4. Após o vínculo, o perfil mostra o número conectado e o botão **Desvincular WhatsApp**.
+
+As credenciais são salvas por usuário em `data/whatsapp-auth/` e restauradas quando o servidor reinicia. Esse diretório está fora do Git e deve ser tratado como sensível. Se a conexão cair, uma nova tentativa é feita automaticamente. Alterar o telefone do perfil desvincula o WhatsApp. Uma divergência de números só é recusada quando o Baileys fornece um telefone verificável; identidades exclusivamente LID ou temporariamente indisponíveis não causam logout.
+
+O assistente processa mensagens de texto de conversas privadas recebidas pelo número conectado. A conversa enviada para o **próprio número** usa o agente completo, compartilha a memória com o chat do portal e aparece na página web com o marcador **WhatsApp**, atualizado automaticamente. As respostas do bot são identificadas para não serem processadas novamente como entrada.
+
+Mensagens de **clientes** iniciam um chat separado com o assistente virtual do profissional, identificado pelo nome cadastrado. Esse agente usa memória própria por contato, consulta disponibilidade por dia ou semana, ordena horários próximos do solicitado e oferece alternativas quando necessário. Ele não cria, edita ou remove eventos.
+
+A tool pública retorna exclusivamente início, fim e modalidade dos horários livres. Títulos, descrições, IDs, participantes, bloqueios e demais dados do calendário são descartados no servidor e não chegam ao modelo de IA. Intervalos ocupados são usados apenas internamente para evitar oferta de conflitos. Esses chats não aparecem no histórico unificado do portal.
+
+O console registra o texto recebido e o respectivo remetente, mensagens próprias para outros contatos ignoradas e cada resposta efetivamente enviada. Os textos dessas conversas são dados sensíveis; ajuste ou desative os logs antes de usar em um ambiente compartilhado.
+
+São ignorados:
+
+- Grupos, status, canais e transmissões.
+- Mensagens enviadas pelo próprio dispositivo para outros contatos e respostas do próprio bot, evitando loops.
+- Eventos de histórico e mensagens com mais de cinco minutos.
+- Mensagens duplicadas, por meio de identificadores persistidos.
+
+**Importante:** somente a conversa do próprio profissional pode alterar a agenda. Clientes recebem exclusivamente horários livres e modalidades, sem acesso de escrita nem a outros dados do calendário. Ao desvincular, as credenciais e as memórias separadas dos clientes são apagadas; o histórico unificado do próprio número permanece no portal.
+
+O Baileys é uma biblioteca não oficial, sem afiliação ou endosso do WhatsApp. Revise os termos da plataforma, use por sua conta e risco e não envie spam nem mensagens automatizadas em massa.
+
+### Reconexão após o QR
+
+O código `515` logo após a leitura do QR faz parte do pareamento: o WhatsApp exige um novo socket para concluir a autenticação. A aplicação aguarda a gravação das credenciais e reconecta automaticamente. Um `401` temporário nos 30 segundos seguintes também é tratado como parte dessa sincronização, sem apagar a sessão. Não remova os arquivos de autenticação nem gere outro QR enquanto essa reconexão estiver em andamento.
+
+As consultas iniciais opcionais do Baileys (`fireInitQueries: false`) ficam desativadas porque a versão `7.0.0-rc14` pode falhar em `fetchPrivacySettings()` durante reconexões. Isso não impede autenticação, recebimento ou envio de mensagens, e não exige um novo pareamento.
+
 ## Execução
 
 ```bash
@@ -108,7 +150,7 @@ O banco é criado automaticamente em `data/chatauxiliar.sqlite`.
 npm test
 ```
 
-Os testes usam SQLite em memória, um agente e um serviço Google simulados; nenhuma agenda real é criada e nenhuma chamada ao OpenRouter é necessária.
+Os testes usam SQLite em memória, agente, sockets e serviço Google simulados; nenhuma agenda real é criada, nenhuma chamada ao OpenRouter é necessária e nenhuma conta WhatsApp é vinculada.
 
 ## Comportamento em falhas
 
@@ -122,13 +164,16 @@ Os testes usam SQLite em memória, um agente e um serviço Google simulados; nen
 ```text
 src/
   app.js               Rotas, autenticação, CSRF, chat e controladores
+  availability-tools.js Tool pública restrita a horários livres e modalidades
   calendar-tools.js    Tools de consulta e alteração da agenda
-  chat-agent.js        Agents SDK e adaptador Chat Completions do OpenRouter
+  chat-agent.js        Agent completo do profissional via OpenRouter
+  client-chat-agent.js Agent público de disponibilidade para clientes
   config.js            Configuração do ambiente
   database.js          SQLite e repositórios de usuários e conversas
   google-calendar.js   Autenticação e operações do Google Calendar
   server.js            Inicialização do servidor
   validation.js        Validação e normalização dos dados
+  whatsapp.js          Conexões Baileys, QR e mensagens por contato
 views/                  Páginas EJS
 public/                 Estilos da interface
 test/                   Testes de integração

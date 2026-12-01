@@ -97,7 +97,55 @@
       </dl>
       <a class="button button-primary button-full" href="<%= calendarUrl %>" target="_blank" rel="noopener noreferrer">Ver no Google Agenda <span aria-hidden="true">↗</span></a>
     </section>
+
+    <section class="card whatsapp-card" id="whatsapp" data-connected="<%= whatsapp.connected %>" data-available="<%= whatsapp.status !== 'unavailable' %>">
+      <div class="whatsapp-icon" aria-hidden="true">W</div>
+      <% if (whatsapp.linked) { %>
+        <span class="status-badge"><span></span> <%= whatsapp.connected ? 'WhatsApp conectado' : 'WhatsApp vinculado' %></span>
+        <h2>Seu WhatsApp</h2>
+        <p><%= whatsapp.connected ? 'O assistente está monitorando as mensagens privadas recebidas.' : 'A conexão está sendo restabelecida automaticamente.' %></p>
+        <dl class="calendar-details">
+          <dt>Número conectado</dt>
+          <dd><%= /^\d{8,15}$/.test(whatsapp.phoneNumber || '') ? `+${whatsapp.phoneNumber}` : whatsapp.phoneNumber %></dd>
+          <dt>Status</dt>
+          <dd id="whatsapp-status"><%= whatsapp.connected ? 'Conectado' : 'Reconectando' %></dd>
+        </dl>
+        <form action="/whatsapp/desvincular" method="post" id="whatsapp-unlink-form">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <button class="button button-danger button-full" type="submit">Desvincular WhatsApp</button>
+        </form>
+      <% } else { %>
+        <span class="status-badge status-neutral"><span></span> WhatsApp não vinculado</span>
+        <h2>Conectar WhatsApp</h2>
+        <p>Escaneie o QR Code com o WhatsApp do telefone cadastrado: <strong><%= user.phone %></strong>.</p>
+
+        <div class="qr-code-frame" id="whatsapp-qr-frame" <%= whatsapp.qrCode ? '' : 'hidden' %>>
+          <img id="whatsapp-qr-image" src="<%= whatsapp.qrCode || '' %>" alt="QR Code para conectar o WhatsApp" width="264" height="264">
+        </div>
+        <p class="connection-message" id="whatsapp-status">
+          <% if (whatsapp.status === 'qr') { %>
+            Abra WhatsApp > Aparelhos conectados > Conectar aparelho e escaneie o código.
+          <% } else if (whatsapp.error) { %>
+            <%= whatsapp.error %>
+          <% } else if (whatsapp.status === 'unavailable') { %>
+            Integração temporariamente indisponível.
+          <% } else { %>
+            Preparando um QR Code seguro...
+          <% } %>
+        </p>
+        <% if (whatsapp.status !== 'unavailable') { %>
+          <form action="/whatsapp/conectar" method="post">
+            <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+            <button class="button button-secondary button-full" type="submit">Gerar novo QR Code</button>
+          </form>
+        <% } %>
+      <% } %>
+      <div class="whatsapp-warning">
+        <strong>Privacidade:</strong> os clientes poderão consultar apenas horários livres e modalidades de atendimento. Compromissos, bloqueios e demais dados da agenda não são compartilhados.
+      </div>
+    </section>
   </aside>
 </div>
 
+<script src="/whatsapp.js" defer></script>
 <%- include('partials/footer') %>

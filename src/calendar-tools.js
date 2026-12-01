@@ -386,3 +386,5 @@ export function createCalendarTools({ calendarService, calendarId, timeZone }) {
 
   return [listDay, listWeek, createBlock, editBlock, removeBlock];
 }
+
+export { addDays, weekStart, zonedTimeToUtc };

@@ -12,8 +12,47 @@ export class CalendarServiceError extends Error {
   }
 }
 
-function parseCredentials(rawJson) {
-  return JSON.parse(rawJson.replace(/^\uFEFF/, '').replace(/\u00a0/g, ' '));
+export function extractJsonObject(rawJson) {
+  const source = String(rawJson).trim();
+  const start = source.indexOf('{');
+  if (start === -1) return source;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let index = start; index < source.length; index += 1) {
+    const character = source[index];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (character === '"') {
+      inString = true;
+    } else if (character === '{') {
+      depth += 1;
+    } else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, index + 1);
+    }
+  }
+
+  return source.slice(start);
+}
+
+export function parseCredentials(rawJson) {
+  const json = extractJsonObject(rawJson)
+    .replace(/^\uFEFF/, '')
+    .replace(/\u00a0/g, ' ');
+  return JSON.parse(json);
 }
 
 function readCredentialsFromEnvFile() {

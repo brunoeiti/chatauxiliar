@@ -15,6 +15,7 @@ if (chatApp) {
   function addMessage(role, content, options = {}) {
     const wrapper = document.createElement('div');
     wrapper.className = `chat-message chat-message-${role}`;
+    if (options.id) wrapper.dataset.messageId = String(options.id);
 
     if (role === 'assistant') {
       const avatar = document.createElement('span');
@@ -28,10 +29,18 @@ if (chatApp) {
     bubble.className = 'message-bubble';
     if (options.error) bubble.classList.add('message-error');
     if (options.loading) bubble.classList.add('message-loading');
-    bubble.textContent = content;
+    if (options.channel === 'whatsapp') {
+      const source = document.createElement('span');
+      source.className = 'message-source';
+      source.textContent = 'WhatsApp';
+      bubble.appendChild(source);
+    }
+    const contentElement = document.createElement('span');
+    contentElement.textContent = content;
+    bubble.appendChild(contentElement);
     wrapper.appendChild(bubble);
     messages.appendChild(wrapper);
-    scrollToLatest();
+    if (options.scroll !== false) scrollToLatest();
     return wrapper;
   }
 
@@ -109,6 +118,43 @@ if (chatApp) {
       event.preventDefault();
     }
   });
+
+  async function syncMessages() {
+    if (submitting) return;
+    try {
+      const response = await fetch('/api/chat/messages', {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      const serverMessages = Array.isArray(data.messages) ? data.messages : [];
+      const serverIds = serverMessages.map((message) => String(message.id));
+      const currentIds = [...messages.querySelectorAll('[data-message-id]')]
+        .map((element) => element.dataset.messageId);
+
+      if (
+        serverIds.length === currentIds.length
+        && serverIds.every((id, index) => id === currentIds[index])
+      ) {
+        return;
+      }
+
+      messages.replaceChildren();
+      for (const message of serverMessages) {
+        addMessage(message.role, message.content, {
+          id: message.id,
+          channel: message.channel,
+          scroll: false,
+        });
+      }
+      scrollToLatest();
+    } catch {
+      // A próxima atualização tentará novamente sem interromper a conversa.
+    }
+  }
+
+  const syncTimer = window.setInterval(syncMessages, 4000);
+  window.addEventListener('pagehide', () => window.clearInterval(syncTimer), { once: true });
 
   scrollToLatest();
 }

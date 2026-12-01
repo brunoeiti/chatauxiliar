@@ -47,11 +47,16 @@
       <% } %>
 
       <% messages.forEach((message) => { %>
-        <div class="chat-message chat-message-<%= message.role %>">
+        <div class="chat-message chat-message-<%= message.role %>" data-message-id="<%= message.id %>">
           <% if (message.role === 'assistant') { %>
             <span class="message-avatar" aria-hidden="true">✦</span>
           <% } %>
-          <div class="message-bubble"><%= message.content %></div>
+          <div class="message-bubble">
+            <% if (message.channel === 'whatsapp') { %>
+              <span class="message-source">WhatsApp</span>
+            <% } %>
+            <%= message.content %>
+          </div>
         </div>
       <% }) %>
     </div>

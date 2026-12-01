@@ -53,6 +53,7 @@ export function createApp({
   config,
   chats,
   chatAgentFactory,
+  whatsappManager,
 }) {
   const app = express();
   const dummyPasswordHash = bcrypt.hashSync('senha-invalida', 10);
@@ -134,13 +135,31 @@ export function createApp({
     return next();
   }
 
-  function renderProfile(res, user, options = {}) {
-    return res.render('profile', {
+  async function renderProfile(res, user, options = {}) {
+    let whatsapp = {
+      status: 'unavailable',
+      connected: false,
+      linked: false,
+      phoneNumber: null,
+      qrCode: null,
+      error: null,
+    };
+
+    if (whatsappManager) {
+      try {
+        whatsapp = await whatsappManager.getPublicState(user.id);
+      } catch (error) {
+        console.error('Não foi possível obter o estado do WhatsApp:', error);
+      }
+    }
+
+    return res.status(options.status || 200).render('profile', {
       user,
       values: options.values || user,
       profileErrors: options.profileErrors || [],
       passwordErrors: options.passwordErrors || [],
       calendarUrl: googleCalendarUrl(user.google_calendar_id),
+      whatsapp,
     });
   }
 
@@ -238,13 +257,19 @@ export function createApp({
     res.redirect('/login');
   });
 
-  app.get('/perfil', requireAuth, (req, res) => {
-    renderProfile(res, req.user);
+  app.get('/perfil', requireAuth, async (req, res, next) => {
+    try {
+      if (whatsappManager) await whatsappManager.start(req.user);
+      return await renderProfile(res, req.user);
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.post('/perfil', requireAuth, async (req, res, next) => {
     const { values, errors } = validateProfile(req.body);
     const emailChanged = values.email !== req.user.email;
+    const phoneChanged = values.phone !== req.user.phone;
 
     if (!errors.length && emailChanged) {
       const existingUser = users.findByEmail(values.email);
@@ -254,12 +279,10 @@ export function createApp({
     }
 
     if (errors.length) {
-      return res.status(422).render('profile', {
-        user: req.user,
+      return renderProfile(res, req.user, {
+        status: 422,
         values,
         profileErrors: errors,
-        passwordErrors: [],
-        calendarUrl: googleCalendarUrl(req.user.google_calendar_id),
       });
     }
 
@@ -273,14 +296,12 @@ export function createApp({
         );
       } catch (error) {
         logGoogleError(error);
-        return res.status(502).render('profile', {
-          user: req.user,
+        return renderProfile(res, req.user, {
+          status: 502,
           values,
           profileErrors: [
             'Não foi possível compartilhar a agenda com o novo e-mail. Nenhum dado foi alterado.',
           ],
-          passwordErrors: [],
-          calendarUrl: googleCalendarUrl(req.user.google_calendar_id),
         });
       }
     }
@@ -300,12 +321,10 @@ export function createApp({
       }
 
       if (isUniqueConstraint(error)) {
-        return res.status(409).render('profile', {
-          user: req.user,
+        return renderProfile(res, req.user, {
+          status: 409,
           values,
           profileErrors: ['Já existe uma conta cadastrada com este e-mail.'],
-          passwordErrors: [],
-          calendarUrl: googleCalendarUrl(req.user.google_calendar_id),
         });
       }
       return next(error);
@@ -330,6 +349,20 @@ export function createApp({
       setFlash(req, 'success', 'Dados da conta atualizados com sucesso.');
     }
 
+    if (phoneChanged && whatsappManager) {
+      try {
+        await whatsappManager.unlink(req.user.id);
+        const message = req.session.flash?.message || 'Dados da conta atualizados.';
+        setFlash(
+          req,
+          'warning',
+          `${message} O WhatsApp foi desvinculado porque o telefone cadastrado mudou.`,
+        );
+      } catch (error) {
+        console.error('Não foi possível desvincular o WhatsApp após a troca de telefone:', error);
+      }
+    }
+
     return res.redirect('/perfil');
   });
 
@@ -346,12 +379,10 @@ export function createApp({
     if (!currentPasswordMatches) errors.unshift('A senha atual está incorreta.');
 
     if (errors.length) {
-      return res.status(422).render('profile', {
-        user: req.user,
+      return renderProfile(res, req.user, {
+        status: 422,
         values: req.user,
-        profileErrors: [],
         passwordErrors: errors,
-        calendarUrl: googleCalendarUrl(req.user.google_calendar_id),
       });
     }
 
@@ -365,12 +396,50 @@ export function createApp({
     res.redirect(googleCalendarUrl(req.user.google_calendar_id));
   });
 
+  app.get('/api/whatsapp/status', requireApiAuth, async (req, res) => {
+    if (!whatsappManager) {
+      return res.status(503).json({ error: 'Integração com WhatsApp indisponível.' });
+    }
+    return res.json(await whatsappManager.getPublicState(req.user.id));
+  });
+
+  app.post('/whatsapp/conectar', requireAuth, async (req, res, next) => {
+    if (!whatsappManager) {
+      setFlash(req, 'warning', 'A integração com WhatsApp não está disponível.');
+      return res.redirect('/perfil#whatsapp');
+    }
+
+    try {
+      await whatsappManager.start(req.user);
+      return res.redirect('/perfil#whatsapp');
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/whatsapp/desvincular', requireAuth, async (req, res, next) => {
+    if (!whatsappManager) return res.redirect('/perfil#whatsapp');
+
+    try {
+      await whatsappManager.unlink(req.user.id);
+      setFlash(req, 'success', 'WhatsApp desvinculado. A sessão foi removida e o histórico exibido no portal foi preservado.');
+      return res.redirect('/perfil#whatsapp');
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   app.get('/chat', requireAuth, (req, res) => {
     res.render('chat', {
       messages: chats ? chats.listMessages(req.user.id) : [],
       chatEnabled: Boolean(chats && chatAgentFactory),
       modelName: config.openrouterModel,
     });
+  });
+
+  app.get('/api/chat/messages', requireApiAuth, (req, res) => {
+    if (!chats) return res.json({ messages: [] });
+    return res.json({ messages: chats.listMessages(req.user.id) });
   });
 
   app.post('/api/chat', requireApiAuth, async (req, res) => {

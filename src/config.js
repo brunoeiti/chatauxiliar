@@ -26,4 +26,5 @@ export const config = {
   openrouterApiKey: process.env.OPENROUTER_API_KEY,
   openrouterModel: process.env.OPENROUTER_MODEL || 'nvidia/nemotron-3.5-super-vl:free',
   openrouterSiteUrl: process.env.OPENROUTER_SITE_URL || 'http://localhost:3000',
+  whatsappAuthPath: process.env.WHATSAPP_AUTH_PATH || './data/whatsapp-auth',
 };
